@@ -44,6 +44,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -131,6 +132,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -153,6 +155,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -176,10 +181,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.quicklauncher.app.core.AppFilter
 import com.quicklauncher.app.core.CalendarRepository
 import com.quicklauncher.app.core.HeadsUp
@@ -260,6 +267,7 @@ fun HomeScreen(
     onCustomizeClockStatus: () -> Unit = {},
     onManageWidgets: () -> Unit,
     onWidgetLongPress: (WidgetEntry) -> Unit = {},
+    onRemoveWidget: (Int) -> Unit = {},
     onGesture: (GestureTrigger) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenWeatherSettings: () -> Unit,
@@ -321,6 +329,15 @@ fun HomeScreen(
     }
     val belowFavWidgets = remember(widgets, widgetPos) {
         widgets.filter { (it.position ?: widgetPos) == WidgetPosition.BELOW_FAVORITES }
+    }
+    // Widgets whose app was removed (or that came from a backup of another phone) draw nothing
+    fun findGoneWidgets(): Set<Int> = widgets
+        .filter { widgetHelper.getAppWidgetInfo(it.appWidgetId) == null }
+        .mapTo(HashSet()) { it.appWidgetId }
+    var goneWidgets by remember(widgets, visibleApps) { mutableStateOf(findGoneWidgets()) }
+    LifecycleResumeEffect(widgets) {
+        goneWidgets = findGoneWidgets()
+        onPauseOrDispose { }
     }
     val gestures by settings.gestures.collectAsState()
     val homeButtonStyle by settings.homeButtonStyle.collectAsState()
@@ -448,6 +465,9 @@ fun HomeScreen(
     val touchSlop = viewConfig.touchSlop
     val scrollState = rememberScrollState()
 
+    // Home scrolls only when its content is taller than the screen; otherwise swipes stay gestures
+    val homeScrolls by remember { derivedStateOf { scrollState.maxValue in 1 until Int.MAX_VALUE } }
+
     var rawDragX by remember { mutableFloatStateOf(0f) }
     var rawDragY by remember { mutableFloatStateOf(0f) }
     val animDragX by animateFloatAsState(
@@ -460,6 +480,41 @@ fun HomeScreen(
         animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
         label = "home_drag_y"
     )
+
+    // While Home scrolls, the scroll takes the finger first. A drag that starts at the top or bottom
+    // edge and can't scroll any further still counts as the swipe down / swipe up gesture.
+    val currentOnGesture by rememberUpdatedState(onGesture)
+    val pinchSeen = remember { booleanArrayOf(false) }
+    val edgeSwipe = remember(swipeThresholdPx) {
+        object : NestedScrollConnection {
+            private var pulled = 0f
+            private var scrolled = false
+            private var fired = false
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                if (consumed.y != 0f) scrolled = true
+                if (scrolled || fired || pinchSeen[0] || available.y == 0f) return Offset.Zero
+                pulled += available.y
+                rawDragY = (pulled * 0.35f).coerceIn(-68f, 68f)
+                if (abs(pulled) > swipeThresholdPx) {
+                    fired = true
+                    rawDragY = 0f
+                    currentOnGesture(if (pulled < 0f) GestureTrigger.SWIPE_UP else GestureTrigger.SWIPE_DOWN)
+                }
+                return Offset(0f, available.y)
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                val wasEdgeSwipe = pulled != 0f
+                pulled = 0f
+                scrolled = false
+                fired = false
+                rawDragY = 0f
+                return if (wasEdgeSwipe) available else Velocity.Zero
+            }
+        }
+    }
 
     // Inline reply: Home slides up with the keyboard, frame by frame, so the notification being
     // answered sits just above it; it slides back down as the keyboard closes
@@ -483,7 +538,7 @@ fun HomeScreen(
                     -(cardBottom + 14.dp.toPx() - visibleBottom).coerceAtLeast(0f)
                 }
             }
-            .pointerInput(swipeThresholdPx, touchSlop, widgets.isEmpty(), browsingAlphabet) {
+            .pointerInput(swipeThresholdPx, touchSlop, browsingAlphabet) {
                 if (browsingAlphabet) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -493,12 +548,14 @@ fun HomeScreen(
                     var triggered = false
                     var pinching = false
                     var pinchZoom = 1f
+                    pinchSeen[0] = false
 
                     while (true) {
                         val event = awaitPointerEvent()
                         // Two fingers: pinch in / pinch out instead of a swipe.
                         if (event.changes.count { it.pressed } >= 2) {
                             pinching = true
+                            pinchSeen[0] = true
                             rawDragX = 0f
                             rawDragY = 0f
                             pinchZoom *= event.calculateZoom()
@@ -536,7 +593,7 @@ fun HomeScreen(
                             if (absX > absY * 1.15f) {
                                 rawDragX = (totalDx * 0.28f).coerceIn(-56f, 56f)
                                 rawDragY = 0f
-                            } else if (widgets.isEmpty() || (totalDy < 0f && scrollState.value >= scrollState.maxValue) || (totalDy > 0f && scrollState.value == 0)) {
+                            } else if ((totalDy < 0f && !scrollState.canScrollForward) || (totalDy > 0f && !scrollState.canScrollBackward)) {
                                 rawDragY = (totalDy * 0.35f).coerceIn(-68f, 68f)
                                 rawDragX = 0f
                             }
@@ -550,8 +607,8 @@ fun HomeScreen(
                                 rawDragY = 0f
                                 onGesture(if (totalDx < 0f) GestureTrigger.SWIPE_LEFT else GestureTrigger.SWIPE_RIGHT)
                             } else if (absY > absX * 1.15f) {
-                                val atTop = widgets.isEmpty() || scrollState.value == 0
-                                val atBottom = widgets.isEmpty() || scrollState.value >= scrollState.maxValue
+                                val atTop = !scrollState.canScrollBackward
+                                val atBottom = !scrollState.canScrollForward
                                 if (totalDy < 0f && atBottom) {
                                     triggered = true
                                     change.consume()
@@ -789,17 +846,18 @@ fun HomeScreen(
                     }
                 }
             } else {
-                val contentModifier = if (widgets.isNotEmpty()) {
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(scrollState)
-                } else {
-                    Modifier.fillMaxSize()
-                }
                 val slotHorizMod = if (anyFillScreenWidget) innerHorizontalPad else Modifier
 
+                // At least one screen tall, so the spacers below still place the clock and apps;
+                // taller content (many apps, large text) scrolls instead of being cut off
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val screenHeight = maxHeight
                 Column(
-                    modifier = contentModifier,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nestedScroll(edgeSwipe)
+                        .verticalScroll(scrollState, enabled = homeScrolls)
+                        .heightIn(min = screenHeight),
                     horizontalAlignment = horizontalAlignment
                 ) {
                     if (topWidgets.isNotEmpty()) {
@@ -810,7 +868,9 @@ fun HomeScreen(
                             showHomeWave = showHomeWave,
                             widgetHelper = widgetHelper,
                             onManageWidgets = onManageWidgets,
-                            onWidgetLongPress = onWidgetLongPress
+                            onWidgetLongPress = onWidgetLongPress,
+                            goneWidgets = goneWidgets,
+                            onRemoveWidget = onRemoveWidget
                         )
                         Spacer(Modifier.height(14.dp))
                     } else if (widgets.isEmpty() && headerPosition == HomeHeaderPosition.ABOVE_APPS) {
@@ -825,7 +885,7 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxWidth().then(slotHorizMod),
                         horizontalAlignment = horizontalAlignment
                     ) {
-                        if (!(replaceClockWithWidget && widgets.isNotEmpty())) {
+                        if (!(replaceClockWithWidget && widgets.any { it.appWidgetId !in goneWidgets })) {
                             ClockHeader(
                                 nowMs = nowMs,
                                 style = clockStyle,
@@ -1045,7 +1105,8 @@ fun HomeScreen(
                                     agendaEvent?.let { ev ->
                                         CalendarLine(
                                             event = ev,
-                                            clockFormatMode = clockFormatMode,
+                                            nowMs = nowMs,
+                                            use24h = homeUse24h,
                                             textAlign = composeTextAlign,
                                             scale = fontScale,
                                             onClick = { statusDetail = StatusDetail.CALENDAR },
@@ -1104,7 +1165,9 @@ fun HomeScreen(
                             showHomeWave = showHomeWave,
                             widgetHelper = widgetHelper,
                             onManageWidgets = onManageWidgets,
-                            onWidgetLongPress = onWidgetLongPress
+                            onWidgetLongPress = onWidgetLongPress,
+                            goneWidgets = goneWidgets,
+                            onRemoveWidget = onRemoveWidget
                         )
                     }
 
@@ -1121,7 +1184,9 @@ fun HomeScreen(
                             .then(slotHorizMod)
                             .onGloballyPositioned { coords ->
                                 if (!browsingAlphabet && abs(rawDragY) < 1f && outerHeightPx > 0f) {
-                                    val offset = (coords.positionInWindow().y - outerTopWindowY).coerceAtLeast(0f)
+                                    // Without widgets the letters stay put while Home scrolls
+                                    val scrolledPx = if (widgets.isEmpty()) scrollState.value else 0
+                                    val offset = (coords.positionInWindow().y - outerTopWindowY + scrolledPx).coerceAtLeast(0f)
                                     if (abs(offset - measuredFavOffsetPx) > 2f) {
                                         measuredFavOffsetPx = offset
                                     }
@@ -1217,7 +1282,9 @@ fun HomeScreen(
                             showHomeWave = showHomeWave,
                             widgetHelper = widgetHelper,
                             onManageWidgets = onManageWidgets,
-                            onWidgetLongPress = onWidgetLongPress
+                            onWidgetLongPress = onWidgetLongPress,
+                            goneWidgets = goneWidgets,
+                            onRemoveWidget = onRemoveWidget
                         )
                     }
 
@@ -1249,6 +1316,7 @@ fun HomeScreen(
                         Spacer(Modifier.weight(0.44f))
                     }
                     Spacer(Modifier.height(22.dp))
+                }
                 }
             }
         }
@@ -2126,27 +2194,15 @@ private fun StepGoalRing(progress: Float, color: Color, modifier: Modifier, cont
 @Composable
 private fun CalendarLine(
     event: CalendarEventSummary,
-    clockFormatMode: Int,
+    nowMs: Long,
+    use24h: Boolean,
     textAlign: TextAlign,
     scale: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val is24h = when (clockFormatMode) {
-        SettingsStore.CLOCK_FORMAT_12H -> false
-        SettingsStore.CLOCK_FORMAT_24H -> true
-        else -> DateFormat.is24HourFormat(context)
-    }
-    val timeLabel = if (event.allDay) {
-        "All day"
-    } else {
-        val fmt = SimpleDateFormat(if (is24h) "HH:mm" else "h:mm a", Locale.getDefault())
-        fmt.format(Date(event.startTimeMs))
-    }
-
     Text(
-        text = "Next · $timeLabel · ${event.title}",
+        text = HeadsUp.eventText(event, nowMs, use24h),
         style = MaterialTheme.typography.bodySmall.copy(fontSize = (13.5f * scale).sp),
         color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.74f),
         textAlign = textAlign,
@@ -2378,7 +2434,7 @@ private fun VegaAppRow(
             replyFailed = false
             endReply()
             expandedNotif = false
-            android.widget.Toast.makeText(context, "Reply sent", android.widget.Toast.LENGTH_SHORT).show()
+            VegaMessage.show("Reply sent")
         } else {
             replyFailed = true
         }
@@ -2504,7 +2560,7 @@ private fun VegaAppRow(
                     val glassBtns = rememberSheetGlass()
                     Column(modifier = Modifier.weight(1f)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
@@ -2536,51 +2592,27 @@ private fun VegaAppRow(
                                 maxLines = 1
                             )
                             Spacer(Modifier.weight(1f))
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.10f))
-                                    .then(
-                                        if (glassBtns) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-                                        else Modifier
-                                    )
-                                    .clickable {
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        onDismissNotification(inlinePreview)
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Dismiss notification",
+                            // Open, the card has its own Open and Dismiss buttons below the message
+                            if (!expandedNotif) {
+                                NotifHeaderButton(
+                                    icon = Icons.Rounded.Close,
+                                    description = "Dismiss notification",
                                     tint = if (glassBtns) Glass.Ink.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.56f),
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.10f))
-                                    .then(
-                                        if (glassBtns) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-                                        else Modifier
-                                    )
-                                    .clickable {
-                                        // Tapping the message expands it, so this button opens the app
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        onPreviewClick(inlinePreview)
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = "Open in ${app.displayLabel}",
+                                    glass = glassBtns
+                                ) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    onDismissNotification(inlinePreview)
+                                }
+                                // Tapping the message expands it, so this button opens the app
+                                NotifHeaderButton(
+                                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    description = "Open in ${app.displayLabel}",
                                     tint = if (glassBtns) Glass.Ink else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
-                                    modifier = Modifier.size(15.dp)
-                                )
+                                    glass = glassBtns
+                                ) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    onPreviewClick(inlinePreview)
+                                }
                             }
                         }
 
@@ -2777,7 +2809,7 @@ private fun VegaAppRow(
                                                 text = "Cancel",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                                 color = if (glassBtns) Glass.Ink else MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                                             )
                                         }
                                     }
@@ -2792,7 +2824,7 @@ private fun VegaAppRow(
                                             text = "Open",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                             color = if (glassBtns) Color(0xFF141418) else MaterialTheme.colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                                         )
                                     }
                                     Surface(
@@ -2807,7 +2839,7 @@ private fun VegaAppRow(
                                             text = "Dismiss",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                             color = if (glassBtns) Glass.Ink else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                                         )
                                     }
                                 }
@@ -2817,6 +2849,38 @@ private fun VegaAppRow(
                 }
             }
 
+        }
+    }
+}
+
+/** A small round button in a notification card's header; the area that takes the tap is larger. */
+@Composable
+private fun NotifHeaderButton(
+    icon: ImageVector,
+    description: String,
+    tint: Color,
+    glass: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(width = 42.dp, height = 36.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.10f))
+                .then(
+                    if (glass) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                    else Modifier
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(imageVector = icon, contentDescription = description, tint = tint, modifier = Modifier.size(15.dp))
         }
     }
 }
@@ -2972,7 +3036,9 @@ private fun WidgetArea(
     showHomeWave: Boolean = false,
     widgetHelper: AppWidgetHelper,
     onManageWidgets: () -> Unit,
-    onWidgetLongPress: (WidgetEntry) -> Unit
+    onWidgetLongPress: (WidgetEntry) -> Unit,
+    goneWidgets: Set<Int>,
+    onRemoveWidget: (Int) -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -2980,7 +3046,7 @@ private fun WidgetArea(
     ) {
         if (stackWidgets && widgets.size > 1) {
             val pagerState = rememberPagerState(pageCount = { widgets.size })
-            val maxHeight = widgets.maxOf { it.heightDp }
+            val maxHeight = widgets.maxOf { if (it.appWidgetId in goneWidgets) GONE_WIDGET_HEIGHT_DP else it.heightDp }
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier
@@ -2993,6 +3059,8 @@ private fun WidgetArea(
                     fillScreen = globalFillScreen || entry.fillScreen,
                     showHomeWave = showHomeWave,
                     widgetHelper = widgetHelper,
+                    gone = entry.appWidgetId in goneWidgets,
+                    onRemove = { onRemoveWidget(entry.appWidgetId) },
                     onLongPress = { onWidgetLongPress(entry) }
                 )
             }
@@ -3035,11 +3103,57 @@ private fun WidgetArea(
                         fillScreen = globalFillScreen || entry.fillScreen,
                         showHomeWave = showHomeWave,
                         widgetHelper = widgetHelper,
+                        gone = entry.appWidgetId in goneWidgets,
+                        onRemove = { onRemoveWidget(entry.appWidgetId) },
                         onLongPress = { onWidgetLongPress(entry) }
                     )
                 }
             }
         }
+    }
+}
+
+private const val GONE_WIDGET_HEIGHT_DP = 52
+
+/** Stands in for a widget that can no longer be shown, so it can be removed from Home. */
+@Composable
+private fun GoneWidgetRow(sidePadding: androidx.compose.ui.unit.Dp, onRemove: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onBackground
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = sidePadding)
+            .height(GONE_WIDGET_HEIGHT_DP.dp)
+            .drawBehind {
+                drawRoundRect(
+                    color = ink.copy(alpha = 0.32f),
+                    cornerRadius = CornerRadius(16.dp.toPx()),
+                    style = Stroke(
+                        width = 1.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
+                    )
+                )
+            }
+            .padding(start = 16.dp, end = 4.dp)
+    ) {
+        Text(
+            text = "Widget not available",
+            style = MaterialTheme.typography.bodyMedium,
+            color = ink.copy(alpha = 0.74f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = "Remove",
+            style = MaterialTheme.typography.labelLarge,
+            color = ink,
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(onClick = onRemove)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        )
     }
 }
 
@@ -3049,8 +3163,14 @@ private fun SingleWidgetCard(
     fillScreen: Boolean,
     showHomeWave: Boolean,
     widgetHelper: AppWidgetHelper,
+    gone: Boolean,
+    onRemove: () -> Unit,
     onLongPress: () -> Unit
 ) {
+    if (gone) {
+        GoneWidgetRow(sidePadding = if (fillScreen) 24.dp else 0.dp, onRemove = onRemove)
+        return
+    }
     val horizPad = if (fillScreen) {
         Modifier
     } else {

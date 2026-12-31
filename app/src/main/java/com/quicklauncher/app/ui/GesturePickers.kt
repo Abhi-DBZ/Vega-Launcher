@@ -3,6 +3,8 @@ package com.quicklauncher.app.ui
 import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -10,21 +12,27 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.quicklauncher.app.QuickLauncherApp
+import com.quicklauncher.app.launcherApp
 import com.quicklauncher.app.data.AppEntry
 import com.quicklauncher.app.data.AppShortcutItem
 import com.quicklauncher.app.data.GestureActionType
@@ -87,6 +95,9 @@ fun GestureActionDialog(
     onDismiss: () -> Unit,
     onSet: (GestureBinding) -> Unit
 ) {
+    // Ticked in the list, so it is clear what the gesture does now
+    val current by androidx.compose.ui.platform.LocalContext.current.launcherApp.settings.gestures.collectAsState()
+    val currentAction = current[trigger]?.action ?: GestureActionType.NONE
     var stage by remember(trigger) { mutableStateOf(PickerStage.ACTION) }
     var shortcutApp by remember(trigger) { mutableStateOf<AppEntry?>(null) }
 
@@ -97,8 +108,9 @@ fun GestureActionDialog(
             text = {
                 LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
                     items(GestureActionType.entries.toList(), key = { it.code }) { actionType ->
-                        Text(
-                            text = actionType.label,
+                        val isCurrent = actionType == currentAction
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -112,7 +124,22 @@ fun GestureActionDialog(
                                     }
                                 }
                                 .padding(vertical = 11.dp)
-                        )
+                        ) {
+                            Text(
+                                text = actionType.label,
+                                color = if (isCurrent) accentInk() else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isCurrent) {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = "Current choice",
+                                    tint = accentInk(),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     }
                 }
             },

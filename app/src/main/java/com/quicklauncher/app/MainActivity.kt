@@ -5,9 +5,13 @@ import android.app.ActivityOptions
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -31,7 +35,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -74,6 +77,9 @@ import com.quicklauncher.app.ui.SettingsScreen
 import com.quicklauncher.app.ui.homeReturnAnimation
 import com.quicklauncher.app.ui.homeGlassBlur
 import com.quicklauncher.app.ui.Glass
+import com.quicklauncher.app.ui.TextButton
+import com.quicklauncher.app.ui.VegaMessage
+import com.quicklauncher.app.ui.VegaMessageHost
 import com.quicklauncher.app.ui.WindowWallpaperBlur
 import com.quicklauncher.app.ui.settingsBackdrop
 import com.quicklauncher.app.ui.WidgetActionSheet
@@ -107,29 +113,44 @@ class MainActivity : ComponentActivity() {
         isDefaultHome = SystemActions.isDefaultHome(this)
     }
 
-    private val locationPermissionLauncher = registerForActivityResult(
+    private var askedPermission = ""
+    private var askedAtMs = 0L
+    private var onPermissionGranted: (() -> Unit)? = null
+
+    private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        val then = onPermissionGranted
+        onPermissionGranted = null
         if (granted) {
-            MainScope().launch {
-                launcherApp.weatherRepository.refreshNow()
-            }
+            then?.invoke()
+        } else if (SystemClock.elapsedRealtime() - askedAtMs < NO_PROMPT_MS &&
+            !shouldShowRequestPermissionRationale(askedPermission)
+        ) {
+            // Refused at once: after two refusals Android stops showing its question,
+            // and only the app's own settings page can still change it
+            Toast.makeText(this, "Android no longer asks for this. Allow it under Permissions", Toast.LENGTH_LONG).show()
+            openAppSettings()
         }
     }
 
-    private val calendarPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        MainScope().launch {
-            launcherApp.calendarRepository.refresh(granted && launcherApp.settings.showCalendarEvent.value)
+    /** Runs [onGranted] once [permission] is there; nothing is switched on without it. */
+    private fun askPermission(permission: String, onGranted: () -> Unit) {
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+            onGranted()
+            return
         }
+        askedPermission = permission
+        askedAtMs = SystemClock.elapsedRealtime()
+        onPermissionGranted = onGranted
+        permissionLauncher.launch(permission)
     }
 
-    private val activityRecognitionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (!granted) {
-            launcherApp.settings.setShowStepsInfo(false)
+    private fun openAppSettings() {
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+            )
         }
     }
 
@@ -159,6 +180,14 @@ class MainActivity : ComponentActivity() {
                 ?: return@runCatching false
             launcherApp.settings.importFromJson(text)
         }.getOrDefault(false)
+        if (ok) {
+            // The backup may bring another city, calendar line or refresh interval
+            MainScope().launch {
+                launcherApp.weatherRepository.schedulePeriodicUpdates()
+                launcherApp.weatherRepository.refreshNow()
+                launcherApp.calendarRepository.refresh(launcherApp.settings.showCalendarEvent.value)
+            }
+        }
         Toast.makeText(
             this,
             if (ok) "Backup restored" else "Invalid backup file",
@@ -183,6 +212,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         requestHighestRefreshRate()
         isDefaultHome = SystemActions.isDefaultHome(this)
+        // Rotating or a dark-mode switch restarts the screen: stay on the page that was open
+        keptPlace?.let { (screen, category) ->
+            currentScreen = screen
+            settingsCategory = category
+        }
+        keptPlace = null
         launcherApp.appRepository.launchOptionsProvider = ::buildLaunchOptions
 
         // Optional slow-frame log (Settings > About > Performance check); idle unless switched on
@@ -246,17 +281,16 @@ class MainActivity : ComponentActivity() {
                     onRequestDefaultHome = {
                         homeRoleLauncher.launch(SystemActions.buildDefaultHomeIntent(this))
                     },
-                    onRequestLocationPermission = {
-                        locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-                    },
-                    onRequestCalendarPermission = {
-                        calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
-                    },
-                    onRequestActivityPermission = {
+                    onRequestLocationPermission = { then -> askPermission(Manifest.permission.ACCESS_COARSE_LOCATION, then) },
+                    onRequestCalendarPermission = { then -> askPermission(Manifest.permission.READ_CALENDAR, then) },
+                    onRequestActivityPermission = { then ->
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            activityRecognitionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                            askPermission(Manifest.permission.ACTIVITY_RECOGNITION, then)
+                        } else {
+                            then()
                         }
                     },
+                    onOpenAppSettings = { openAppSettings() },
                     onAddWidget = { startAddWidget() },
                     onRemoveWidget = { id ->
                         settings.removeWidget(id)
@@ -302,6 +336,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (isChangingConfigurations) keptPlace = currentScreen to settingsCategory
         com.quicklauncher.app.core.FrameWatch.detach()
         launcherApp.appRepository.launchOptionsProvider = null
         super.onDestroy()
@@ -425,7 +460,19 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val REQ_CONFIGURE_WIDGET = 4102
+        /** A refusal faster than this means Android never showed its question. */
+        private const val NO_PROMPT_MS = 400L
+        private var keptPlace: Pair<LauncherScreen, SettingsCategory>? = null
     }
+}
+
+/**
+ * Glass style: the wallpaper blurs behind Settings and behind every open sheet, not only
+ * Home's own text. In its own composable so opening a sheet does not redraw the whole launcher.
+ */
+@Composable
+private fun PanelWallpaperBlur(glassOn: Boolean, settingsOpen: Boolean) {
+    WindowWallpaperBlur(glassOn && (settingsOpen || Glass.openPanels > 0))
 }
 
 @Composable
@@ -448,9 +495,10 @@ private fun VegaLauncherRoot(
     onSelectWidgetProvider: (AppWidgetProviderInfo) -> Unit,
     onNavigate: (LauncherScreen, Boolean, Boolean) -> Unit,
     onRequestDefaultHome: () -> Unit,
-    onRequestLocationPermission: () -> Unit,
-    onRequestCalendarPermission: () -> Unit,
-    onRequestActivityPermission: () -> Unit,
+    onRequestLocationPermission: (onGranted: () -> Unit) -> Unit,
+    onRequestCalendarPermission: (onGranted: () -> Unit) -> Unit,
+    onRequestActivityPermission: (onGranted: () -> Unit) -> Unit,
+    onOpenAppSettings: () -> Unit,
     onAddWidget: () -> Unit,
     onRemoveWidget: (Int) -> Unit,
     onExportBackup: () -> Unit,
@@ -497,6 +545,8 @@ private fun VegaLauncherRoot(
 
     val isDark = rememberIsDarkTheme(settings)
     var selectedAppForSheet by remember { mutableStateOf<Pair<AppEntry, Float?>?>(null) }
+    // Set when the app menu was opened from inside a folder
+    var selectedAppFolderId by remember { mutableStateOf<String?>(null) }
     var showHomeQuickMenu by remember { mutableStateOf(false) }
     var showButtonCustomize by remember { mutableStateOf(false) }
     var showClockStatusSheet by remember { mutableStateOf(false) }
@@ -580,9 +630,15 @@ private fun VegaLauncherRoot(
                     app.calendarRepository.refresh(showCalendar)
                     app.mediaHelper.refresh(showMusic)
                 }
-                // Keep the hourly forecast fresh for the rain line
-                if (settings.showWeather.value && settings.rainAlert.value) {
-                    scope.launch { app.weatherRepository.refreshForecast(maxAgeMs = 30L * 60 * 1000) }
+                // Background updates can be held back by the phone: coming Home with old weather gets it now
+                if (settings.showWeather.value) {
+                    scope.launch {
+                        if (settings.rainAlert.value) {
+                            app.weatherRepository.refreshForecast(maxAgeMs = 30L * 60 * 1000)
+                        } else {
+                            app.weatherRepository.refreshIfOld()
+                        }
+                    }
                 }
             }
         }
@@ -597,6 +653,36 @@ private fun VegaLauncherRoot(
     }
 
     val context = androidx.compose.ui.platform.LocalContext.current
+
+    fun openGestureSettings() {
+        drawerSlideHorizontal = false
+        onNavigate(LauncherScreen.SETTINGS, false, false)
+        onSelectSettingsCategory(SettingsCategory.GESTURES)
+    }
+    fun openApp(entry: AppEntry) {
+        if (!app.appRepository.launchApp(entry)) {
+            VegaMessage.show("${entry.displayLabel} could not be opened")
+        }
+    }
+    fun openShortcut(shortcut: com.quicklauncher.app.data.AppShortcutItem) {
+        if (!app.appRepository.launchShortcut(shortcut)) {
+            VegaMessage.show("This shortcut is no longer available")
+        }
+    }
+
+    // White status and navigation icons on Vega's dark pages, dark ones on its light pages,
+    // whatever the phone's own theme is (Glass Settings is always dark)
+    val sheetGlassOn by settings.sheetGlass.collectAsState()
+    val lightBarIcons = isDark || (screen == LauncherScreen.SETTINGS && sheetGlassOn && onboardingDone)
+    LaunchedEffect(lightBarIcons) {
+        (context as? android.app.Activity)?.window?.let { w ->
+            WindowCompat.getInsetsController(w, w.decorView).apply {
+                isAppearanceLightStatusBars = !lightBarIcons
+                isAppearanceLightNavigationBars = !lightBarIcons
+            }
+        }
+    }
+
     fun handleGesture(trigger: GestureTrigger) {
         val binding = gestures[trigger] ?: return
         when (binding.action) {
@@ -623,13 +709,15 @@ private fun VegaLauncherRoot(
             GestureActionType.LAUNCH_APP -> {
                 val target = app.appRepository.findByComponentKey(binding.appKey)
                 if (target != null) {
-                    app.appRepository.launchApp(target)
+                    openApp(target)
+                } else {
+                    VegaMessage.show("The app for this gesture is no longer on the phone", "Change") { openGestureSettings() }
                 }
             }
             GestureActionType.APP_SHORTCUT -> {
                 val sc = com.quicklauncher.app.ui.ShortcutBindingCodec.decode(binding.appKey)
                 if (sc == null || !app.appRepository.launchShortcut(sc)) {
-                    android.widget.Toast.makeText(app, "Shortcut unavailable — pick it again in Gestures", android.widget.Toast.LENGTH_SHORT).show()
+                    VegaMessage.show("The shortcut for this gesture is no longer available", "Change") { openGestureSettings() }
                 }
             }
             GestureActionType.SCAN_BARCODE -> com.quicklauncher.app.core.BarcodeScanner.scan(context, settings.scannerTarget.value)
@@ -694,11 +782,11 @@ private fun VegaLauncherRoot(
     }
 
     // Glass style: Settings shows the wallpaper, blurred and darkened, behind frosted cards
-    val glassUi by settings.sheetGlass.collectAsState()
-    val glassSettings = screen == LauncherScreen.SETTINGS && glassUi && showWallpaper
-    WindowWallpaperBlur(glassSettings)
+    val glassSettings = screen == LauncherScreen.SETTINGS && sheetGlassOn
+    PanelWallpaperBlur(glassOn = sheetGlassOn && showWallpaper, settingsOpen = glassSettings)
     val backdropColor = when {
-        glassSettings -> Glass.settingsBackdrop
+        // Without a wallpaper Glass Settings sits on plain near-black, never on a light page
+        glassSettings -> if (showWallpaper) Glass.settingsBackdrop else Color(0xFF101014)
         screen == LauncherScreen.SETTINGS -> MaterialTheme.colorScheme.background
         !showWallpaper -> MaterialTheme.colorScheme.background
         // The drawer keeps the same wallpaper tint as Home and its A-Z list.
@@ -769,8 +857,11 @@ private fun VegaLauncherRoot(
                     onBrowsingAlphabetChange = onBrowsingAlphabetChange,
                     onRequestDefaultHome = onRequestDefaultHome,
                     selectedAppKey = selectedAppForSheet?.first?.componentKey,
-                    onLaunchApp = { entry -> app.appRepository.launchApp(entry) },
-                    onAppPopup = { entry, anchorY -> selectedAppForSheet = entry to anchorY },
+                    onLaunchApp = { entry -> openApp(entry) },
+                    onAppPopup = { entry, anchorY ->
+                        selectedAppFolderId = null
+                        selectedAppForSheet = entry to anchorY
+                    },
                     onOpenFolder = { folder, anchorY ->
                         openedFolderId = folder.id
                         openedFolderAnchorY = anchorY
@@ -784,6 +875,7 @@ private fun VegaLauncherRoot(
                         onSelectSettingsCategory(SettingsCategory.FEATURES)
                     },
                     onWidgetLongPress = { entry -> editingWidgetId = entry.appWidgetId },
+                    onRemoveWidget = onRemoveWidget,
                     onGesture = { handleGesture(it) },
                     onOpenSearch = {
                         drawerSlideHorizontal = false
@@ -802,10 +894,13 @@ private fun VegaLauncherRoot(
                     iconLoader = app.iconLoader,
                     focusSearchOnOpen = openSearchOnDrawer,
                     onLaunchApp = { entry ->
-                        app.appRepository.launchApp(entry)
+                        openApp(entry)
                         onNavigate(LauncherScreen.HOME, false, false)
                     },
-                    onAppLongPress = { entry, anchorY -> selectedAppForSheet = entry to anchorY },
+                    onAppLongPress = { entry, anchorY ->
+                        selectedAppFolderId = null
+                        selectedAppForSheet = entry to anchorY
+                    },
                     onWebSearch = { q ->
                         SystemActions.openWebSearch(app, q)
                         onNavigate(LauncherScreen.HOME, false, false)
@@ -838,6 +933,7 @@ private fun VegaLauncherRoot(
                     onRequestLocationPermission = onRequestLocationPermission,
                     onRequestCalendarPermission = onRequestCalendarPermission,
                     onRequestActivityPermission = onRequestActivityPermission,
+                    onOpenAppSettings = onOpenAppSettings,
                     onAddWidget = onAddWidget,
                     onRemoveWidget = onRemoveWidget,
                     onCreateFolder = { creatingFolder = true },
@@ -876,8 +972,14 @@ private fun VegaLauncherRoot(
             onRename = { custom -> settings.renameApp(entry.componentKey, custom) },
             onSetCustomIcon = { spec -> settings.setCustomAppIcon(entry.componentKey, spec) },
             onLaunchShortcut = { shortcut ->
-                app.appRepository.launchShortcut(shortcut)
+                openShortcut(shortcut)
                 onNavigate(LauncherScreen.HOME, false, false)
+            },
+            onRemoveFromFolder = folders.firstOrNull { it.id == selectedAppFolderId }?.let { f ->
+                {
+                    settings.updateFolder(f.copy(appKeys = f.appKeys - entry.componentKey))
+                    VegaMessage.show("${entry.displayLabel} taken out of ${f.name}", "Undo") { settings.updateFolder(f) }
+                }
             },
             onAddToFolder = { folder -> settings.addAppToFolder(folder.id, entry.componentKey) },
             onCreateFolderWithApp = { title ->
@@ -938,7 +1040,8 @@ private fun VegaLauncherRoot(
                 onNavigate(LauncherScreen.SETTINGS, false, false)
                 onSelectSettingsCategory(SettingsCategory.FEATURES)
             },
-            onRequestCalendarPermission = onRequestCalendarPermission
+            onRequestCalendarPermission = onRequestCalendarPermission,
+            onRequestActivityPermission = onRequestActivityPermission
         ) }
     }
 
@@ -957,9 +1060,13 @@ private fun VegaLauncherRoot(
                 openedFolderId = null
                 openedFolderAnchorY = null
             },
-            onLaunchApp = { entry -> app.appRepository.launchApp(entry) },
-            onLaunchShortcut = { shortcut -> app.appRepository.launchShortcut(shortcut) },
+            onLaunchApp = { entry -> openApp(entry) },
+            onLaunchShortcut = { shortcut -> openShortcut(shortcut) },
             onUpdateFolder = { updated -> settings.updateFolder(updated) },
+            onAppLongPress = { entry ->
+                selectedAppFolderId = folder.id
+                selectedAppForSheet = entry to null
+            },
             onEditFolder = { editingFolderId = folder.id }
         ) }
     }
@@ -1011,7 +1118,12 @@ private fun VegaLauncherRoot(
             },
             onDelete = current?.let { f ->
                 {
+                    val folderIndex = folders.indexOfFirst { it.id == f.id }
+                    val homeIndex = favorites.indexOf(f.favoriteToken)
                     settings.deleteFolder(f.id)
+                    VegaMessage.show("Folder \"${f.name}\" deleted", "Undo") {
+                        settings.restoreFolder(f, folderIndex, homeIndex)
+                    }
                     if (openedFolderId == f.id) {
                         openedFolderId = null
                         openedFolderAnchorY = null
@@ -1083,6 +1195,8 @@ private fun VegaLauncherRoot(
             }
         )
     }
+
+    com.quicklauncher.app.ui.MenuTheme { VegaMessageHost() }
 
     if (showSleepOverlay) {
         Box(

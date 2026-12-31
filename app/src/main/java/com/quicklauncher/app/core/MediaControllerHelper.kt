@@ -38,9 +38,24 @@ class MediaControllerHelper(private val context: Context) {
         override fun onSessionDestroyed() = refresh(enabled)
     }
 
+    private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { refresh(enabled) }
+    private var watchingSessions = false
+
+    /** Hears about a player that starts (or closes) while Home is already open. */
+    private fun watchSessions(on: Boolean) {
+        if (on == watchingSessions) return
+        runCatching {
+            if (on) sessionManager.addOnActiveSessionsChangedListener(sessionsListener, listenerComponent, mainHandler)
+            else sessionManager.removeOnActiveSessionsChangedListener(sessionsListener)
+            watchingSessions = on
+        }
+    }
+
     fun refresh(enabled: Boolean) {
         this.enabled = enabled
-        if (!enabled || !NotificationStore.isAccessGranted(context)) {
+        val allowed = enabled && NotificationStore.isAccessGranted(context)
+        watchSessions(allowed)
+        if (!allowed) {
             setController(null)
             _playback.value = null
             return

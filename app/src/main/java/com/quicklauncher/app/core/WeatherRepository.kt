@@ -37,12 +37,17 @@ class WeatherRepository(
     val forecast: StateFlow<WeatherForecast?> = _forecast
 
     /** True when a place is set (city, or GPS with permission). */
-    fun hasLocation(): Boolean = resolveCoordinates() != null
+    fun hasLocation(): Boolean =
+        resolveCoordinates() != null || (settings.weatherUseGps.value && hasLocationPermission())
 
     /** Loads the full forecast unless the cached one is newer than [maxAgeMs]. */
     suspend fun refreshForecast(maxAgeMs: Long = 30L * 60 * 1000): Boolean = withContext(Dispatchers.IO) {
         val cached = _forecast.value
-        if (cached != null && System.currentTimeMillis() - cached.updatedAtMs < maxAgeMs) return@withContext true
+        // Fresh enough, and still for the same place
+        if (cached != null && cached.cityName == resolveCoordinates()?.third &&
+            System.currentTimeMillis() - cached.updatedAtMs < maxAgeMs
+        ) return@withContext true
+        updateLocation()
         val (lat, lon, cityLabel) = resolveCoordinates() ?: return@withContext false
         val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
             "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day" +
@@ -64,9 +69,10 @@ class WeatherRepository(
     /** True when the saved hourly forecast is old (2.5 h+) or shows a chance of rain in the next 6 hours. */
     private fun needsFullForecast(): Boolean {
         val f = _forecast.value ?: return true
+        if (f.cityName != resolveCoordinates()?.third) return true
         val now = System.currentTimeMillis()
         if (now - f.updatedAtMs > 150L * 60 * 1000) return true
-        val parse = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm", java.util.Locale.US)
+        val parse = HeadsUp.hourFormat(f)
         return f.hourly.any { h ->
             val start = runCatching { parse.parse(h.time)?.time }.getOrNull() ?: return@any false
             val code = h.weatherCode
@@ -109,6 +115,7 @@ class WeatherRepository(
 
     suspend fun refreshNow(): Boolean = withContext(Dispatchers.IO) {
         if (!settings.showWeather.value) return@withContext false
+        updateLocation()
         // The rain alert needs the hourly forecast. In the background, fetch the full one (it updates
         // the status line too) only when rain may be near or the saved one is getting old; otherwise
         // the small current-weather request is enough. Opening Home refreshes it anyway.
@@ -126,18 +133,50 @@ class WeatherRepository(
         true
     }
 
-    private fun resolveCoordinates(): Triple<Double, Double, String>? {
-        if (settings.weatherUseGps.value && hasLocationPermission()) {
-            val lm = context.getSystemService(LocationManager::class.java)
-            val providers = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER, LocationManager.GPS_PROVIDER)
-            for (provider in providers) {
-                @Suppress("MissingPermission")
-                val loc = runCatching { lm.getLastKnownLocation(provider) }.getOrNull()
-                if (loc != null) {
-                    val label = settings.weatherCityName.value.ifBlank { "Local" }
-                    return Triple(loc.latitude, loc.longitude, label)
+    /** Coming back to Home: refresh the temperature when it is old or for another place. */
+    suspend fun refreshIfOld(maxAgeMs: Long = 30L * 60 * 1000) {
+        val w = _weather.value
+        val place = resolveCoordinates()?.third
+        if (w == null || w.cityName != place || System.currentTimeMillis() - w.updatedAtMs > maxAgeMs) refreshNow()
+    }
+
+    /**
+     * Notes where the phone is, for "Use device location". Android gives no location to an app in
+     * the background, so the last place found is kept and used there. When the phone has none at
+     * all (after a restart), asks for one fresh position.
+     */
+    @Suppress("MissingPermission")
+    private suspend fun updateLocation() {
+        if (!settings.weatherUseGps.value || !hasLocationPermission()) return
+        val lm = context.getSystemService(LocationManager::class.java) ?: return
+        val providers = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER, LocationManager.GPS_PROVIDER)
+        var best = providers.mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.time }
+        val old = best == null || System.currentTimeMillis() - best.time > 2L * 60 * 60 * 1000
+        if (old && android.os.Build.VERSION.SDK_INT >= 30) {
+            val fresh = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                kotlinx.coroutines.suspendCancellableCoroutine<android.location.Location?> { cont ->
+                    val signal = android.os.CancellationSignal()
+                    cont.invokeOnCancellation { signal.cancel() }
+                    runCatching {
+                        lm.getCurrentLocation(LocationManager.NETWORK_PROVIDER, signal, context.mainExecutor) { loc ->
+                            if (cont.isActive) cont.resumeWith(Result.success(loc))
+                        }
+                    }.onFailure { if (cont.isActive) cont.resumeWith(Result.success(null)) }
                 }
             }
+            if (fresh != null) best = fresh
+        }
+        val loc = best ?: return
+        prefs.edit().putLong("gps_lat", loc.latitude.toBits()).putLong("gps_lon", loc.longitude.toBits()).apply()
+    }
+
+    private fun resolveCoordinates(): Triple<Double, Double, String>? {
+        if (settings.weatherUseGps.value && hasLocationPermission() && prefs.contains("gps_lat")) {
+            return Triple(
+                Double.fromBits(prefs.getLong("gps_lat", 0L)),
+                Double.fromBits(prefs.getLong("gps_lon", 0L)),
+                CURRENT_LOCATION
+            )
         }
         val lat = settings.weatherLat.value
         val lon = settings.weatherLon.value
@@ -192,5 +231,6 @@ class WeatherRepository(
 
     companion object {
         private const val WORK_NAME = "quick_launcher_weather"
+        const val CURRENT_LOCATION = "Current location"
     }
 }

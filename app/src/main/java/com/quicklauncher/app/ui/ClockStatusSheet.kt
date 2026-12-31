@@ -59,7 +59,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -111,7 +110,8 @@ fun ClockStatusSheet(
     settings: SettingsStore,
     onDismiss: () -> Unit,
     onOpenAllSettings: () -> Unit,
-    onRequestCalendarPermission: () -> Unit = {}
+    onRequestCalendarPermission: (onGranted: () -> Unit) -> Unit,
+    onRequestActivityPermission: (onGranted: () -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -139,10 +139,21 @@ fun ClockStatusSheet(
     val holidayHeadsUp by settings.holidayHeadsUp.collectAsState()
     val stepGoalRing by settings.stepGoalRing.collectAsState()
     val calendarRepo = (context.applicationContext as QuickLauncherApp).calendarRepository
-    // Calendar lines need the calendar permission: ask for it when one is turned on
-    fun calendarToggled(enabled: Boolean) {
-        if (enabled && !calendarRepo.hasPermission()) onRequestCalendarPermission()
-        else scope.launch { calendarRepo.refresh(settings.showCalendarEvent.value) }
+    // These need a permission: they turn on once it is allowed, and show as off without it
+    var permissionTick by remember { mutableStateOf(0) }
+    val calendarOk = remember(permissionTick, showNextEvent, holidayHeadsUp) { calendarRepo.hasPermission() }
+    val stepsOk = remember(permissionTick, showSteps) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            context.checkSelfPermission(android.Manifest.permission.ACTIVITY_RECOGNITION) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+    fun setCalendarLine(enabled: Boolean, set: (Boolean) -> Unit) {
+        fun apply() {
+            set(enabled)
+            permissionTick++
+            scope.launch { calendarRepo.refresh(settings.showCalendarEvent.value) }
+        }
+        if (enabled) onRequestCalendarPermission { apply() } else apply()
     }
     // Full lists with previews, the same pickers as in Settings
     var showClockGallery by remember { mutableStateOf(false) }
@@ -267,7 +278,7 @@ fun ClockStatusSheet(
                     .padding(horizontal = 20.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Sheet background", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                Text("Style", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                 SegmentedPills(
                     options = listOf(false to "Solid", true to "Glass"),
                     selected = glass,
@@ -289,7 +300,16 @@ fun ClockStatusSheet(
                     if (enabled) scope.launch { repo.refreshNow() }
                 }
                 ShowToggle("Battery", Icons.Outlined.Battery5Bar, showBattery, Modifier.weight(1f)) { settings.setShowBatteryInfo(it) }
-                ShowToggle("Steps", Icons.AutoMirrored.Outlined.DirectionsWalk, showSteps, Modifier.weight(1f)) { settings.setShowStepsInfo(it) }
+                ShowToggle("Steps", Icons.AutoMirrored.Outlined.DirectionsWalk, showSteps && stepsOk, Modifier.weight(1f)) { enabled ->
+                    if (enabled) {
+                        onRequestActivityPermission {
+                            settings.setShowStepsInfo(true)
+                            permissionTick++
+                        }
+                    } else {
+                        settings.setShowStepsInfo(false)
+                    }
+                }
                 ShowToggle("Alarm", Icons.Outlined.Alarm, showAlarm, Modifier.weight(1f)) { settings.setShowNextAlarm(it) }
             }
 
@@ -300,17 +320,15 @@ fun ClockStatusSheet(
                     .padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ShowToggle("Next event", Icons.Outlined.Event, showNextEvent, Modifier.weight(1f)) { enabled ->
-                    settings.setShowCalendarEvent(enabled)
-                    calendarToggled(enabled)
+                ShowToggle("Next event", Icons.Outlined.Event, showNextEvent && calendarOk, Modifier.weight(1f)) { enabled ->
+                    setCalendarLine(enabled, settings::setShowCalendarEvent)
                 }
                 ShowToggle("Rain alert", Icons.Outlined.Umbrella, rainAlert, Modifier.weight(1f)) { enabled ->
                     settings.setRainAlert(enabled)
                     if (enabled) scope.launch { (context.applicationContext as QuickLauncherApp).weatherRepository.refreshNow() }
                 }
-                ShowToggle("Holidays", Icons.Outlined.Celebration, holidayHeadsUp, Modifier.weight(1f)) { enabled ->
-                    settings.setHolidayHeadsUp(enabled)
-                    calendarToggled(enabled)
+                ShowToggle("Holidays", Icons.Outlined.Celebration, holidayHeadsUp && calendarOk, Modifier.weight(1f)) { enabled ->
+                    setCalendarLine(enabled, settings::setHolidayHeadsUp)
                 }
             }
 
@@ -322,7 +340,7 @@ fun ClockStatusSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ShowToggle("Step goal ring", Icons.Outlined.DonutLarge, stepGoalRing, Modifier.weight(1f)) { settings.setStepGoalRing(it) }
-                ShowToggle("Colour weather", Icons.Outlined.Palette, weatherColorIconSetting, Modifier.weight(1f)) { settings.setWeatherColorIcon(it) }
+                ShowToggle("Color weather", Icons.Outlined.Palette, weatherColorIconSetting, Modifier.weight(1f)) { settings.setWeatherColorIcon(it) }
             }
 
             SheetLabel("Size")
@@ -376,7 +394,7 @@ private fun ClockStatusPreview(settings: SettingsStore) {
     }
     val batteryPercent = remember(nowMs) { currentBatteryPercent(context) }
     val steps = remember(nowMs) { settings.lastKnownStepsToday(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))) }
-    val alarmText = remember(nowMs) { nextAlarmText(context) }
+    val alarmText = remember(nowMs, clockFormat) { nextAlarmText(context, clockFormat) }
 
     val bg = MaterialTheme.colorScheme.background
     val isDark = bg.luminance() < 0.5f
@@ -519,9 +537,14 @@ private fun currentBatteryPercent(context: Context): Int = runCatching {
         ?.takeIf { it in 0..100 }
 }.getOrNull() ?: 78
 
-private fun nextAlarmText(context: Context): String? = runCatching {
+private fun nextAlarmText(context: Context, clockFormat: Int): String? = runCatching {
     val next = context.getSystemService(AlarmManager::class.java)?.nextAlarmClock ?: return null
-    val pattern = if (DateFormat.is24HourFormat(context)) "EEE HH:mm" else "EEE h:mm a"
+    val use24h = when (clockFormat) {
+        SettingsStore.CLOCK_FORMAT_24H -> true
+        SettingsStore.CLOCK_FORMAT_12H -> false
+        else -> DateFormat.is24HourFormat(context)
+    }
+    val pattern = if (use24h) "EEE HH:mm" else "EEE h:mm a"
     SimpleDateFormat(pattern, Locale.getDefault()).format(Date(next.triggerTime))
 }.getOrNull()
 
@@ -585,7 +608,7 @@ private fun <T> StepperChoiceRow(
                     Icon(
                         Icons.Rounded.GridView,
                         contentDescription = "See all ${title.lowercase()}s",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = accentInk(),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -603,10 +626,10 @@ private fun <T> SegmentedPills(options: List<Pair<T, String>>, selected: T, onSe
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                    color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (isSel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                        .background(if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent)
                         .clickable { onSelect(value) }
                         .padding(horizontal = 13.dp, vertical = 7.dp)
                 )
@@ -670,7 +693,7 @@ private fun SheetLabel(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
+        color = accentInk(),
         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp)
     )
 }

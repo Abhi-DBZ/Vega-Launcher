@@ -38,6 +38,7 @@ class QuickLauncherApp : Application() {
         settings = SettingsStore(this)
         appRepository = AppRepository(this, settings)
         iconLoader = IconLoader(this)
+        appRepository.onAppUpdated = iconLoader::forgetPackage
         weatherRepository = WeatherRepository(this, settings)
         calendarRepository = CalendarRepository(this)
         mediaHelper = MediaControllerHelper(this)

@@ -76,7 +76,8 @@ object WeatherParser {
                 weatherCode = cur.getInt("weather_code"),
                 isDay = cur.optInt("is_day", 1) == 1,
                 hourly = hourly,
-                daily = daily
+                daily = daily,
+                utcOffsetSeconds = if (root.has("utc_offset_seconds")) root.optInt("utc_offset_seconds") else null
             )
         }.getOrNull()
 

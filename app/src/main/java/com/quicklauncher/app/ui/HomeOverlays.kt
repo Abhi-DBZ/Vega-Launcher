@@ -8,10 +8,12 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -41,8 +43,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Widgets
@@ -88,6 +90,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -95,8 +98,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import com.quicklauncher.app.launcherApp
@@ -251,20 +254,27 @@ fun HomeQuickMenuDialog(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp)
             ) {
-                Box(
+                // Handle and title: drag them down to close
+                Column(
                     modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(bottom = 12.dp)
-                        .size(width = 36.dp, height = 4.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))
-                )
-                Text(
-                    text = "Customize Home",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
-                )
+                        .fillMaxWidth()
+                        .dragDownToClose(anim, { sheetHeightPx }) { closeThen() }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(bottom = 12.dp)
+                            .size(width = 36.dp, height = 4.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))
+                    )
+                    Text(
+                        text = "Customize Home",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
                 Spacer(Modifier.height(6.dp))
 
                 QuickMenuTile(
@@ -279,17 +289,18 @@ fun HomeQuickMenuDialog(
                     subtitle = "Group apps or shortcuts with custom pack icons",
                     onClick = { closeThen(onCreateFolder) }
                 )
+                // Same names as the pages they open in Settings
                 QuickMenuTile(
-                    icon = Icons.Outlined.Palette,
-                    title = "Look & Themes",
-                    subtitle = "Colors, Monet, clock styles, icon packs & sizes",
-                    onClick = { closeThen(onOpenLook) }
+                    icon = Icons.Outlined.Home,
+                    title = "Home screen",
+                    subtitle = "Clock, status line, weather, music, widgets",
+                    onClick = { closeThen(onOpenFeatures) }
                 )
                 QuickMenuTile(
-                    icon = Icons.Outlined.AutoAwesome,
-                    title = "Features & Widgets",
-                    subtitle = "Status bar, weather, notifications & widget layout",
-                    onClick = { closeThen(onOpenFeatures) }
+                    icon = Icons.Outlined.Palette,
+                    title = "Look",
+                    subtitle = "Theme, text sizes, icons, floating button",
+                    onClick = { closeThen(onOpenLook) }
                 )
                 val updateState by androidx.compose.ui.platform.LocalContext.current.launcherApp.appUpdater.state.collectAsState()
                 val updateReady = updateState is com.quicklauncher.app.core.UpdateState.Available ||
@@ -326,14 +337,14 @@ private fun QuickMenuTile(
     ) {
         Surface(
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+            color = accentTint(),
             modifier = Modifier.size(38.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = onAccentTint(),
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -530,7 +541,7 @@ fun HomeButtonCustomizeSheet(
                                         HomeButtonSwatch(style = style, icon = homeButtonIcon, size = 32.dp)
                                     }
                                     Text(
-                                        text = BUTTON_STYLE_SHORT_LABELS[style] ?: style.label,
+                                        text = style.label,
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontSize = 10.sp,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
@@ -603,7 +614,7 @@ fun HomeButtonCustomizeSheet(
                                 Text(
                                     text = gestureBindingSummary(binding, allApps),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = accentInk(),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.End,
@@ -655,14 +666,6 @@ fun HomeButtonCustomizeSheet(
 private var lastButtonSheetTab = 0
 private val BUTTON_SHEET_PANE_HEIGHT = 208.dp
 private const val BUTTON_SHEET_ICONS_PER_ROW = 5
-
-private val BUTTON_STYLE_SHORT_LABELS = mapOf(
-    HomeButtonStyle.ACCENT_FILLED to "Accent",
-    HomeButtonStyle.TONAL to "Soft tonal",
-    HomeButtonStyle.SURFACE_GLASS to "Glass",
-    HomeButtonStyle.OUTLINED to "Outline",
-    HomeButtonStyle.ICON_ONLY to "Icon only"
-)
 
 private val BUTTON_TRIGGER_SHORT_LABELS = mapOf(
     GestureTrigger.BUTTON_TAP to "Tap",
@@ -794,6 +797,7 @@ private fun ButtonSheetAction(
 /**
  * Animated pop-up card displaying a HomeFolder's pinned apps and app shortcuts.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FolderPopupDialog(
     folder: HomeFolder,
@@ -809,10 +813,13 @@ fun FolderPopupDialog(
     onLaunchApp: (AppEntry) -> Unit,
     onLaunchShortcut: (AppShortcutItem) -> Unit,
     onUpdateFolder: (HomeFolder) -> Unit = {},
+    onAppLongPress: (AppEntry) -> Unit = {},
     onEditFolder: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val glass = rememberSheetGlass()
+    RequestHomeBlur(glass)
     val anim = remember { Animatable(0f) }
     LaunchedEffect(folder.id) {
         anim.animateTo(1f, spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessMedium))
@@ -825,6 +832,9 @@ fun FolderPopupDialog(
             after?.invoke()
         }
     }
+
+    // Back plays the same closing animation as tapping outside
+    BackHandler { closeThen() }
 
     val byKey = remember(allApps) { allApps.associateBy { it.componentKey } }
     val folderApps = remember(folder.appKeys, byKey) {
@@ -864,7 +874,7 @@ fun FolderPopupDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.46f * anim.value))
+            .background(Color.Black.copy(alpha = (if (glass) 0.30f else 0.46f) * anim.value))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -878,10 +888,9 @@ fun FolderPopupDialog(
             }
             .padding(horizontal = 20.dp)
     ) {
-        Surface(
+        PanelSurface(
+            glass = glass,
             shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 8.dp,
             shadowElevation = 18.dp,
             modifier = Modifier
                 .fillMaxWidth()
@@ -941,7 +950,7 @@ fun FolderPopupDialog(
                         Icon(
                             imageVector = Icons.Rounded.VisibilityOff,
                             contentDescription = if (folder.hideLabels) "Show labels" else "Hide labels",
-                            tint = if (folder.hideLabels) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (folder.hideLabels) accentInk() else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(17.dp)
                         )
                     }
@@ -952,7 +961,7 @@ fun FolderPopupDialog(
                         Icon(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = "Edit folder",
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = accentInk(),
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -961,7 +970,7 @@ fun FolderPopupDialog(
                 Spacer(Modifier.height(10.dp))
                 if (folderApps.isEmpty() && folder.shortcuts.isEmpty()) {
                     Text(
-                        text = "Empty folder — tap pencil to add apps or shortcuts.",
+                        text = "Empty folder. Tap the pencil to add apps or shortcuts.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
@@ -990,7 +999,11 @@ fun FolderPopupDialog(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .clip(RoundedCornerShape(14.dp))
-                                                    .clickable { closeThen { onLaunchApp(app) } }
+                                                    .combinedClickable(
+                                                        onLongClickLabel = "App options",
+                                                        onLongClick = { closeThen { onAppLongPress(app) } },
+                                                        onClick = { closeThen { onLaunchApp(app) } }
+                                                    )
                                                     .padding(vertical = 8.dp, horizontal = 4.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally
                                             ) {
@@ -1047,7 +1060,11 @@ fun FolderPopupDialog(
                                                 Box(
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(12.dp))
-                                                        .clickable { closeThen { onLaunchApp(app) } }
+                                                        .combinedClickable(
+                                                        onLongClickLabel = "App options",
+                                                        onLongClick = { closeThen { onAppLongPress(app) } },
+                                                        onClick = { closeThen { onLaunchApp(app) } }
+                                                    )
                                                         .padding(6.dp)
                                                 ) {
                                                     LazyAppIcon(
@@ -1080,7 +1097,11 @@ fun FolderPopupDialog(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
-                                            .clickable { closeThen { onLaunchApp(app) } }
+                                            .combinedClickable(
+                                                        onLongClickLabel = "App options",
+                                                        onLongClick = { closeThen { onAppLongPress(app) } },
+                                                        onClick = { closeThen { onLaunchApp(app) } }
+                                                    )
                                             .padding(horizontal = 6.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -1144,14 +1165,14 @@ fun FolderPopupDialog(
                             ) {
                                 Surface(
                                     shape = badgeShape,
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    color = accentTint(),
                                     modifier = Modifier.size(28.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = Icons.Rounded.Bolt,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
+                                            tint = onAccentTint(),
                                             modifier = Modifier.size(15.dp)
                                         )
                                     }
@@ -1244,32 +1265,86 @@ fun FolderEditorDialog(
         }
     }
 
-    val filteredApps = remember(allApps, appFilter, selectedKeys) {
+    // Apps already in the folder come first. Sorted once, when the editor opens: ticking an app
+    // must not move the row away from the finger.
+    val keysAtOpen = remember(initialFolder?.id) { initialFolder?.appKeys?.toSet() ?: emptySet() }
+    val filteredApps = remember(allApps, appFilter, keysAtOpen) {
         val base = if (appFilter.isBlank()) allApps else allApps.filter {
             it.displayLabel.contains(appFilter, ignoreCase = true)
         }
-        // Keep checked apps pinned at top so editing is effortless
-        base.sortedByDescending { selectedKeys.contains(it.componentKey) }
+        base.sortedByDescending { keysAtOpen.contains(it.componentKey) }
+    }
+
+    val glass = rememberSheetGlass()
+    RequestHomeBlur(glass)
+
+    fun saveAndClose() {
+        val cleanName = name.trim().ifEmpty { "Folder" }
+        val keys = selectedKeys.toList()
+        val scs = selectedShortcuts
+        val g = useGrid
+        val cols = gridColumns
+        val hl = hideLabels
+        val glyph = iconGlyph
+        val packDrawable = iconPackDrawable
+        scope.launch {
+            anim.animateTo(0f, tween(110))
+            onSave(cleanName, keys, scs, g, cols, hl, glyph, packDrawable)
+        }
+    }
+
+    // Leaving with changes asks first, so an accidental tap outside never loses them
+    val hasChanges = name.trim() != initialFolder?.name.orEmpty().trim() ||
+        selectedKeys != keysAtOpen ||
+        selectedShortcuts != (initialFolder?.shortcuts ?: emptyList<FolderShortcutRef>()) ||
+        useGrid != (initialFolder?.useGrid ?: false) ||
+        gridColumns != (initialFolder?.gridColumns ?: 3) ||
+        hideLabels != (initialFolder?.hideLabels ?: false) ||
+        iconGlyph != (initialFolder?.iconGlyph ?: FolderIconGlyph.FOLDER) ||
+        iconPackDrawable != initialFolder?.iconPackDrawable.orEmpty()
+    var askSave by remember { mutableStateOf(false) }
+    fun requestClose() {
+        if (hasChanges) askSave = true else closeThen()
+    }
+    BackHandler { requestClose() }
+
+    if (askSave) {
+        AlertDialog(
+            onDismissRequest = { askSave = false },
+            title = { Text(if (initialFolder == null) "Save this folder?" else "Save changes?") },
+            text = { Text("You have changes that are not saved yet.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    askSave = false
+                    saveAndClose()
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    askSave = false
+                    closeThen()
+                }) { Text("Discard") }
+            }
+        )
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.46f * anim.value))
+            .background(Color.Black.copy(alpha = (if (glass) 0.30f else 0.46f) * anim.value))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = { closeThen() }
+                onClick = { requestClose() }
             )
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 14.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
-        Surface(
+        PanelSurface(
+            glass = glass,
             shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 8.dp,
             shadowElevation = 18.dp,
             modifier = Modifier
                 .fillMaxWidth()
@@ -1309,20 +1384,7 @@ fun FolderEditorDialog(
                     }
                     Spacer(Modifier.width(6.dp))
                     Surface(
-                        onClick = {
-                            val cleanName = name.trim().ifEmpty { "Folder" }
-                            val keys = selectedKeys.toList()
-                            val scs = selectedShortcuts
-                            val g = useGrid
-                            val cols = gridColumns
-                            val hl = hideLabels
-                            val glyph = iconGlyph
-                            val packDrawable = iconPackDrawable
-                            scope.launch {
-                                anim.animateTo(0f, tween(110))
-                                onSave(cleanName, keys, scs, g, cols, hl, glyph, packDrawable)
-                            }
-                        },
+                        onClick = { saveAndClose() },
                         shape = RoundedCornerShape(999.dp),
                         color = MaterialTheme.colorScheme.primary
                     ) {
@@ -1388,7 +1450,7 @@ fun FolderEditorDialog(
                                     Icon(
                                         imageVector = Icons.Rounded.Palette,
                                         contentDescription = "Choose from icon pack",
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = accentInk(),
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -1530,33 +1592,26 @@ fun FolderEditorDialog(
 
                 Spacer(Modifier.height(6.dp))
 
+                // Icon, name and a small checkbox on the right, as in the other app lists
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
                 LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
                     items(filteredApps, key = { it.componentKey }) { app ->
                         val checked = selectedKeys.contains(app.componentKey)
+                        fun toggle() {
+                            selectedKeys = if (selectedKeys.contains(app.componentKey)) {
+                                selectedKeys - app.componentKey
+                            } else {
+                                selectedKeys + app.componentKey
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    selectedKeys = if (checked) {
-                                        selectedKeys - app.componentKey
-                                    } else {
-                                        selectedKeys + app.componentKey
-                                    }
-                                }
-                                .padding(vertical = 4.dp, horizontal = 4.dp),
+                                .clickable { toggle() }
+                                .padding(vertical = 9.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = { nowChecked ->
-                                    selectedKeys = if (nowChecked) {
-                                        selectedKeys + app.componentKey
-                                    } else {
-                                        selectedKeys - app.componentKey
-                                    }
-                                }
-                            )
                             if (iconLoader != null) {
                                 LazyAppIcon(
                                     app = app,
@@ -1573,10 +1628,13 @@ fun FolderEditorDialog(
                                 text = app.displayLabel,
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
+                            Checkbox(checked = checked, onCheckedChange = { toggle() })
                         }
                     }
+                }
                 }
             }
         }
@@ -1655,7 +1713,7 @@ fun FolderEditorDialog(
                                     .padding(vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Bolt, contentDescription = null, tint = accentInk(), modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(10.dp))
                                 Text(sc.label, style = MaterialTheme.typography.bodyLarge)
                             }
@@ -1871,6 +1929,10 @@ fun WidgetPickerSheet(
         }
     }
 
+    val glass = rememberSheetGlass()
+    RequestHomeBlur(glass)
+    BackHandler { closeAnimated() }
+
     var query by remember { mutableStateOf("") }
     var providers by remember { mutableStateOf<List<AppWidgetProviderInfo>?>(null) }
 
@@ -1898,7 +1960,7 @@ fun WidgetPickerSheet(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.48f * anim.value))
+            .background(Color.Black.copy(alpha = (if (glass) 0.30f else 0.48f) * anim.value))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1909,10 +1971,9 @@ fun WidgetPickerSheet(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
-        Surface(
+        PanelSurface(
+            glass = glass,
             shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 8.dp,
             shadowElevation = 18.dp,
             modifier = Modifier
                 .fillMaxWidth()
@@ -1935,7 +1996,7 @@ fun WidgetPickerSheet(
                     Icon(
                         imageVector = Icons.Rounded.Widgets,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = accentInk(),
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(Modifier.width(10.dp))
@@ -2030,7 +2091,7 @@ fun WidgetPickerSheet(
                                     Text(
                                         text = appName,
                                         style = MaterialTheme.typography.labelLarge.copy(
-                                            color = MaterialTheme.colorScheme.primary,
+                                            color = accentInk(),
                                             fontWeight = FontWeight.SemiBold
                                         ),
                                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -2112,7 +2173,7 @@ private fun WidgetProviderCard(
                     } ?: Icon(
                         imageVector = Icons.Rounded.Widgets,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = accentInk()
                     )
                 }
             }
@@ -2134,7 +2195,7 @@ private fun WidgetProviderCard(
             Icon(
                 imageVector = Icons.Rounded.Add,
                 contentDescription = "Add",
-                tint = MaterialTheme.colorScheme.primary
+                tint = accentInk()
             )
         }
     }
@@ -2177,10 +2238,14 @@ fun WidgetActionSheet(
         }
     }
 
+    val glass = rememberSheetGlass()
+    RequestHomeBlur(glass)
+    BackHandler { closeAnimated() }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.44f * anim.value))
+            .background(Color.Black.copy(alpha = (if (glass) 0.30f else 0.44f) * anim.value))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -2188,10 +2253,9 @@ fun WidgetActionSheet(
             ),
         contentAlignment = Alignment.BottomCenter
     ) {
-        Surface(
+        PanelSurface(
+            glass = glass,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 8.dp,
             shadowElevation = 20.dp,
             modifier = Modifier
                 .fillMaxWidth()
@@ -2214,13 +2278,21 @@ fun WidgetActionSheet(
                     .padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Drag the handle down to close
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .size(width = 36.dp, height = 4.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))
-                )
+                        .fillMaxWidth()
+                        .dragDownToClose(anim, { sheetHeightPx }) { closeAnimated() }
+                        .padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 36.dp, height = 4.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))
+                    )
+                }
 
                 Row(
                     modifier = Modifier
@@ -2231,7 +2303,7 @@ fun WidgetActionSheet(
                     Icon(
                         imageVector = Icons.Rounded.Widgets,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = accentInk(),
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(10.dp))
@@ -2267,14 +2339,14 @@ fun WidgetActionSheet(
                         ) {
                             Surface(
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                color = accentTint(),
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Rounded.Crop,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = onAccentTint(),
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -2319,7 +2391,7 @@ fun WidgetActionSheet(
                                 Text(
                                     text = "${widget.heightDp} dp",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = accentInk()
                                 )
                             }
                             Slider(
@@ -2346,14 +2418,14 @@ fun WidgetActionSheet(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            color = accentTint(),
                             modifier = Modifier.size(36.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.SwapVert,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = onAccentTint(),
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -2387,14 +2459,14 @@ fun WidgetActionSheet(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            color = accentTint(),
                             modifier = Modifier.size(36.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.OpenWith,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = onAccentTint(),
                                     modifier = Modifier.size(18.dp)
                                 )
                             }

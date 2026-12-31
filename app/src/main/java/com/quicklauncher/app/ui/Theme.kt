@@ -92,10 +92,6 @@ private fun ColorScheme.withPureBlack(): ColorScheme = copy(
     surfaceContainerHighest = Color(0xFF24242A)
 )
 
-/**
- * Uses the picked accent colour exactly as chosen (no Material tonal softening) on neutral,
- * untinted surfaces, so e.g. OxygenOS Red stays a true red instead of a pastel pink.
- */
 /** White or near-black, whichever reads better on [bg]. */
 private fun readableOn(bg: Color): Color {
     val dark = Color(0xFF141417)
@@ -105,6 +101,10 @@ private fun readableOn(bg: Color): Color {
     return if (vsWhite >= vsDark) Color.White else dark
 }
 
+/**
+ * Uses the picked accent colour exactly as chosen (no Material tonal softening) on neutral,
+ * untinted surfaces, so e.g. OxygenOS Red stays a true red instead of a pastel pink.
+ */
 private fun exactAccentScheme(accent: Color, dark: Boolean): ColorScheme {
     val neutral = dynamicColorScheme(
         seedColor = Color(0xFF808080),
@@ -447,6 +447,8 @@ fun LazyAppIcon(
     val palette = rememberIconBadgePalette(iconThemeStyle, monochromeTint)
     val surfaceArgb = solidColorScheme().surfaceContainerHigh.copy(alpha = 0.86f).toArgb()
     val customSpec = LocalCustomAppIcons.current[app.componentKey].orEmpty()
+    // Goes up when icons change (app updated, icon pack switched): load again, old icon stays meanwhile
+    val iconVersion by iconLoader.version.collectAsState()
 
     val bitmap by produceState<ImageBitmap?>(
         initialValue = if (palette.themed || iconShape != com.quicklauncher.app.data.IconShape.DEFAULT) {
@@ -458,7 +460,7 @@ fun LazyAppIcon(
         },
         key1 = app.componentKey,
         key2 = "$packPackage|$customSpec",
-        key3 = "$px|${palette.themed}|${iconShape.code}|${palette.badgeArgb}|${palette.glyphArgb}|$surfaceArgb"
+        key3 = "$px|${palette.themed}|${iconShape.code}|${palette.badgeArgb}|${palette.glyphArgb}|$surfaceArgb|$iconVersion"
     ) {
         value = iconLoader.loadStyledIcon(
             entry = app,
@@ -499,13 +501,14 @@ fun LazyPackDrawableIcon(
     val palette = rememberIconBadgePalette(iconThemeStyle, monochromeTint)
     val surfaceArgb = solidColorScheme().surfaceContainerHigh.copy(alpha = 0.86f).toArgb()
 
+    val iconVersion by iconLoader.version.collectAsState()
     val bitmap by produceState<ImageBitmap?>(
         initialValue = iconLoader.peekPackDrawable(
             packPackage, drawableName, iconShape, palette.themed, palette.badgeArgb, palette.glyphArgb, surfaceArgb
         ),
         key1 = drawableName,
         key2 = packPackage,
-        key3 = "$px|${palette.themed}|${iconShape.code}|${palette.badgeArgb}|${palette.glyphArgb}|$surfaceArgb"
+        key3 = "$px|${palette.themed}|${iconShape.code}|${palette.badgeArgb}|${palette.glyphArgb}|$surfaceArgb|$iconVersion"
     ) {
         value = iconLoader.loadPackDrawable(
             packPackage = packPackage,

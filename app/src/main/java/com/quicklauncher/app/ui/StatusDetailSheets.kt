@@ -58,6 +58,9 @@ import androidx.compose.material.icons.rounded.Thunderstorm
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Button
@@ -91,6 +94,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -131,9 +136,39 @@ import kotlin.math.roundToInt
 /** The Home status items that open a detail sheet when tapped. */
 enum class StatusDetail { STEPS, BATTERY, WEATHER, CALENDAR, ALARM }
 
-private val GOOD_GREEN = Color(0xFF5FD38D)
-private val WARN_AMBER = Color(0xFFF6B04B)
-private val RAIN_BLUE = Color(0xFF5AA9FF)
+/** Colours with a meaning (charging, warning, rain, sky), in a set that reads on the current card. */
+private class SheetColors(
+    val good: Color,
+    val warn: Color,
+    val rain: Color,
+    val drizzle: Color,
+    val storm: Color,
+    val snow: Color,
+    val cloud: Color,
+    val partly: Color,
+    val moon: Color,
+    val sleep: Color
+)
+
+private val ON_DARK = SheetColors(
+    good = Color(0xFF5FD38D), warn = Color(0xFFF6B04B), rain = Color(0xFF5AA9FF), drizzle = Color(0xFF8FC1FF),
+    storm = Color(0xFFB39DFF), snow = Color(0xFFBFE3FF), cloud = Color(0xFFC3CAD4), partly = Color(0xFFF2C46B),
+    moon = Color(0xFFC9D3E0), sleep = Color(0xFF9FB4FF)
+)
+
+// The pale ones above vanish on the light theme's cards, so light has its own deeper set
+private val ON_LIGHT = SheetColors(
+    good = Color(0xFF19783F), warn = Color(0xFFB56A00), rain = Color(0xFF1F6FD0), drizzle = Color(0xFF3F7FC4),
+    storm = Color(0xFF6A4FC4), snow = Color(0xFF3C7FB0), cloud = Color(0xFF5F6977), partly = Color(0xFFB07A1E),
+    moon = Color(0xFF55647A), sleep = Color(0xFF4A5FB8)
+)
+
+/** True on light cards: the text there is dark. Glass and the dark themes have light text. */
+@Composable
+private fun isLightSheet(): Boolean = MaterialTheme.colorScheme.onSurface.luminance() < 0.5f
+
+@Composable
+private fun sheetColors(): SheetColors = if (isLightSheet()) ON_LIGHT else ON_DARK
 
 /**
  * Bottom sheet with the details behind one Home status item. As tall as its content; the
@@ -160,7 +195,7 @@ fun StatusDetailSheet(
     // The weather sheet is tinted at the top by the current weather (Solid style only: Glass
     // keeps one colour)
     val weatherNow by context.launcherApp.weatherRepository.weather.collectAsState()
-    val topTint = if (detail == StatusDetail.WEATHER && !glass) weatherTint(weatherNow?.weatherCode ?: 1, isDayNow()) else null
+    val topTint = if (detail == StatusDetail.WEATHER && !glass) weatherTint(weatherNow?.weatherCode ?: 1, isDayNow(), light = isLightSheet()) else null
     val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 
     // Every detail sheet has the same height (about three quarters of the screen); longer
@@ -209,7 +244,7 @@ fun StatusDetailSheet(
         ) {
             when (detail) {
                 StatusDetail.STEPS -> StepsDetail(liveSteps, use24h)
-                StatusDetail.BATTERY -> BatteryDetail(use24h)
+                StatusDetail.BATTERY -> BatteryDetail(use24h, useFahrenheit)
                 StatusDetail.WEATHER -> WeatherDetail(use24h, useFahrenheit) {
                     close()
                     onOpenWeatherSettings()
@@ -239,9 +274,9 @@ private fun SheetHeader(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(38.dp)
-                    .background(cs.primary.copy(alpha = 0.16f), CircleShape)
+                    .background(accentTint(0.16f), CircleShape)
             ) {
-                Icon(icon, contentDescription = null, tint = cs.primary, modifier = Modifier.size(20.dp))
+                Icon(icon, contentDescription = null, tint = onAccentTint(), modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(12.dp))
         }
@@ -634,7 +669,8 @@ private fun StepsDetail(liveSteps: Int?, use24h: Boolean) {
     val bars = remember(mode, days) { stepBars(mode, days, today) }
     val selIdx = (selected[mode] ?: bars.lastIndex).coerceIn(0, bars.lastIndex)
     DetailCard {
-        val totalDays = bars.sumOf { it.days }.coerceAtLeast(1)
+        // Days without a count (before Vega started, or phone off) don't pull the average down
+        val totalDays = bars.sumOf { if (it.total > 0) it.days else 0 }.coerceAtLeast(1)
         Row(verticalAlignment = Alignment.CenterVertically) {
             CardLabel(listOf("Last 7 days", "Last 6 weeks", "Last 6 months")[mode], Modifier.weight(1f))
             Text(
@@ -761,7 +797,7 @@ private fun StepsDetail(liveSteps: Int?, use24h: Boolean) {
 
     // A count that went wrong (for example after a phone restart) can be started again
     var confirmReset by remember { mutableStateOf(false) }
-    androidx.compose.material3.TextButton(
+    TextButton(
         onClick = { confirmReset = true },
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -773,14 +809,14 @@ private fun StepsDetail(liveSteps: Int?, use24h: Boolean) {
             title = { Text("Reset today's steps?") },
             text = { Text("Today's count starts again from 0 now. Use this if the number is clearly wrong; earlier days stay as they are.") },
             confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
+                TextButton(onClick = {
                     settings.resetStepsToday()
                     confirmReset = false
                     android.widget.Toast.makeText(context, "Today's steps reset. Home updates within a minute", android.widget.Toast.LENGTH_SHORT).show()
                 }) { Text("Reset") }
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { confirmReset = false }) { Text("Cancel") }
+                TextButton(onClick = { confirmReset = false }) { Text("Cancel") }
             }
         )
     }
@@ -812,7 +848,7 @@ private fun RoundIconButton(icon: ImageVector, description: String, onClick: () 
         modifier = Modifier.size(38.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = description, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = description, tint = accentInk(), modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -872,9 +908,10 @@ private fun rememberBatteryInfo(): BatteryInfo? {
 }
 
 @Composable
-private fun BatteryDetail(use24h: Boolean) {
+private fun BatteryDetail(use24h: Boolean, useFahrenheit: Boolean) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
+    val tones = sheetColors()
     val info = rememberBatteryInfo()
     if (info == null) {
         SheetHeader(Icons.Outlined.BatteryChargingFull, "Battery", "Reading battery status…")
@@ -911,10 +948,10 @@ private fun BatteryDetail(use24h: Boolean) {
     )
 
     val levelColor = when {
-        info.charging || info.full -> GOOD_GREEN
+        info.charging || info.full -> tones.good
         info.level <= 15 -> cs.error
-        info.level <= 30 -> WARN_AMBER
-        else -> GOOD_GREEN
+        info.level <= 30 -> tones.warn
+        else -> tones.good
     }
     DetailCard {
         Row(verticalAlignment = Alignment.Bottom) {
@@ -933,11 +970,11 @@ private fun BatteryDetail(use24h: Boolean) {
             ) {
                 when {
                     info.charging && chargeLeftMs > 0 -> {
-                        Text("Full in ${fmtDuration(chargeLeftMs)}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = GOOD_GREEN)
+                        Text("Full in ${fmtDuration(chargeLeftMs)}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = tones.good)
                         Text("at about ${fmtClock(now + chargeLeftMs, use24h)}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
-                    info.charging -> Text("Charging", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = GOOD_GREEN)
-                    info.full -> Text("Full", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = GOOD_GREEN)
+                    info.charging -> Text("Charging", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = tones.good)
+                    info.full -> Text("Full", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = tones.good)
                     hoursLeft != null -> {
                         Text("${fmtDuration((hoursLeft * 3_600_000L).toLong())} left", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = cs.onSurface, maxLines = 1)
                         Text("at your current use", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1)
@@ -968,7 +1005,7 @@ private fun BatteryDetail(use24h: Boolean) {
     DetailCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CardLabel("Last 24 hours", Modifier.weight(1f))
-            LegendDot(GOOD_GREEN.copy(alpha = 0.25f), "charging")
+            LegendDot(tones.good.copy(alpha = 0.25f), "charging")
         }
         val dayAgo = now - 24L * 3_600_000L
         val pts = remember(history, info.level) {
@@ -999,14 +1036,14 @@ private fun BatteryDetail(use24h: Boolean) {
                 fun y(l: Int) = size.height - l / 100f * size.height
                 for (i in 0 until pts.size - 1) {
                     if (pts[i].charging) {
-                        drawRect(GOOD_GREEN.copy(alpha = 0.12f), Offset(x(pts[i].atMs), 0f), Size(x(pts[i + 1].atMs) - x(pts[i].atMs), size.height))
+                        drawRect(tones.good.copy(alpha = 0.12f), Offset(x(pts[i].atMs), 0f), Size(x(pts[i + 1].atMs) - x(pts[i].atMs), size.height))
                     }
                 }
                 drawLine(grid, Offset(0f, y(50)), Offset(size.width, y(50)), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 8f)))
                 drawLine(grid, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
                 val path = Path()
                 pts.forEachIndexed { i, p -> if (i == 0) path.moveTo(x(p.atMs), y(p.level)) else path.lineTo(x(p.atMs), y(p.level)) }
-                drawPath(path, GOOD_GREEN, style = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(path, tones.good, style = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
             Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
                 Text(fmtClock(start, use24h), fontSize = 10.sp, color = cs.onSurfaceVariant)
@@ -1024,7 +1061,9 @@ private fun BatteryDetail(use24h: Boolean) {
         if (counter > 0 && info.level >= 5) (counter / 1000f * 100f / info.level).roundToInt().takeIf { it in 1000..20000 } else null
     }
     val tiles = buildList {
-        add(Tile("Temperature", String.format(Locale.getDefault(), "%.1f°C", info.tempC), if (info.tempC >= 42f) cs.error else null))
+        val temp = if (useFahrenheit) String.format(Locale.getDefault(), "%.1f°F", info.tempC * 9f / 5f + 32f)
+        else String.format(Locale.getDefault(), "%.1f°C", info.tempC)
+        add(Tile("Temperature", temp, if (info.tempC >= 42f) cs.error else null))
         add(
             Tile(
                 "Health",
@@ -1036,7 +1075,7 @@ private fun BatteryDetail(use24h: Boolean) {
                     BatteryManager.BATTERY_HEALTH_COLD -> "Cold"
                     else -> "Unknown"
                 },
-                if (info.health == BatteryManager.BATTERY_HEALTH_GOOD) GOOD_GREEN else null
+                if (info.health == BatteryManager.BATTERY_HEALTH_GOOD) tones.good else null
             )
         )
         if (info.cycles >= 0) add(Tile("Charge cycles", fmtInt(info.cycles)))
@@ -1055,25 +1094,27 @@ private fun BatteryDetail(use24h: Boolean) {
 
 // ---------------------------------------------------------------- weather
 
-private fun weatherTint(code: Int, isDay: Boolean): Color = when {
-    code in 95..99 || code in 61..67 || code in 80..82 || code in 51..57 -> Color(0xFF252C38)
-    code in 71..77 || code in 85..86 -> Color(0xFF2A3342)
-    !isDay -> Color(0xFF171C30)
-    code == 3 || code == 45 || code == 48 -> Color(0xFF262B33)
-    else -> Color(0xFF1F2B3E)
+/** Sky colour at the top of the Solid weather sheet: deep in the dark theme, pale in the light one. */
+private fun weatherTint(code: Int, isDay: Boolean, light: Boolean): Color = when {
+    code in 95..99 || code in 61..67 || code in 80..82 || code in 51..57 -> if (light) Color(0xFFD9E0EA) else Color(0xFF252C38)
+    code in 71..77 || code in 85..86 -> if (light) Color(0xFFE0E8F1) else Color(0xFF2A3342)
+    !isDay -> if (light) Color(0xFFD9DCEE) else Color(0xFF171C30)
+    code == 3 || code == 45 || code == 48 -> if (light) Color(0xFFE0E3E8) else Color(0xFF262B33)
+    else -> if (light) Color(0xFFD3E3F8) else Color(0xFF1F2B3E)
 }
 
 @Composable
 internal fun ForecastIcon(code: Int, isDay: Boolean, size: Dp) {
+    val c = sheetColors()
     val (vec, color) = when {
-        code in 95..99 -> Icons.Rounded.Thunderstorm to Color(0xFFB39DFF)
-        code in 71..77 || code in 85..86 -> Icons.Rounded.AcUnit to Color(0xFFBFE3FF)
-        code in 61..67 || code in 80..82 -> Icons.Rounded.WaterDrop to RAIN_BLUE
-        code in 51..57 -> Icons.Rounded.Grain to Color(0xFF8FC1FF)
-        code == 3 || code == 45 || code == 48 -> Icons.Rounded.Cloud to Color(0xFFC3CAD4)
-        code == 2 -> Icons.Rounded.FilterDrama to (if (isDay) Color(0xFFF2C46B) else Color(0xFFC9D3E0))
-        isDay -> Icons.Rounded.WbSunny to WARN_AMBER
-        else -> Icons.Rounded.DarkMode to Color(0xFFC9D3E0)
+        code in 95..99 -> Icons.Rounded.Thunderstorm to c.storm
+        code in 71..77 || code in 85..86 -> Icons.Rounded.AcUnit to c.snow
+        code in 61..67 || code in 80..82 -> Icons.Rounded.WaterDrop to c.rain
+        code in 51..57 -> Icons.Rounded.Grain to c.drizzle
+        code == 3 || code == 45 || code == 48 -> Icons.Rounded.Cloud to c.cloud
+        code == 2 -> Icons.Rounded.FilterDrama to (if (isDay) c.partly else c.moon)
+        isDay -> Icons.Rounded.WbSunny to c.warn
+        else -> Icons.Rounded.DarkMode to c.moon
     }
     Icon(vec, contentDescription = null, tint = color, modifier = Modifier.size(size))
 }
@@ -1086,6 +1127,7 @@ private fun localTime(iso: String, use24h: Boolean): String = runCatching {
 private fun WeatherDetail(use24h: Boolean, useFahrenheit: Boolean, onOpenSettings: () -> Unit) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
+    val tones = sheetColors()
     val repo = context.launcherApp.weatherRepository
     val forecast by repo.forecast.collectAsState()
     val hasLocation = remember { repo.hasLocation() }
@@ -1139,7 +1181,7 @@ private fun WeatherDetail(use24h: Boolean, useFahrenheit: Boolean, onOpenSetting
                 CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp).padding(2.dp))
             } else {
                 IconButton(onClick = { load(force = true) }) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = cs.primary)
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = accentInk())
                 }
             }
         }
@@ -1180,7 +1222,7 @@ private fun WeatherDetail(use24h: Boolean, useFahrenheit: Boolean, onOpenSetting
                         Spacer(Modifier.height(4.dp))
                         Text(t(h.temperatureC), style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = cs.onSurface)
                         if (h.rainChance >= 20) {
-                            Text("${h.rainChance}%", fontSize = 10.sp, color = RAIN_BLUE)
+                            Text("${h.rainChance}%", fontSize = 10.sp, color = tones.rain)
                         }
                     }
                 }
@@ -1211,7 +1253,7 @@ private fun WeatherDetail(use24h: Boolean, useFahrenheit: Boolean, onOpenSetting
                         val r = size.height / 2
                         drawRoundRect(cs.surfaceContainerLow, cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r))
                         drawRoundRect(
-                            brush = Brush.horizontalGradient(listOf(RAIN_BLUE, WARN_AMBER), startX = 0f, endX = size.width),
+                            brush = Brush.horizontalGradient(listOf(tones.rain, tones.warn), startX = 0f, endX = size.width),
                             topLeft = Offset(startF * size.width, 0f),
                             size = Size(((endF - startF) * size.width).coerceAtLeast(size.height), size.height),
                             cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r)
@@ -1222,7 +1264,7 @@ private fun WeatherDetail(use24h: Boolean, useFahrenheit: Boolean, onOpenSetting
                     Text(
                         if (d.rainChance >= 20) "${d.rainChance}%" else "",
                         fontSize = 11.sp,
-                        color = RAIN_BLUE,
+                        color = tones.rain,
                         modifier = Modifier.width(34.dp),
                         textAlign = TextAlign.End
                     )
@@ -1246,7 +1288,7 @@ private fun WeatherDetail(use24h: Boolean, useFahrenheit: Boolean, onOpenSetting
             listOf(
                 Tile("Humidity", "${f.humidity}%"),
                 Tile("Wind", wind),
-                Tile("UV index", "${uv.roundToInt()} $uvLabel", if (uv >= 6) WARN_AMBER else null),
+                Tile("UV index", "${uv.roundToInt()} $uvLabel", if (uv >= 6) tones.warn else null),
                 Tile("Sunrise", localTime(today.sunrise, use24h)),
                 Tile("Sunset", localTime(today.sunset, use24h)),
                 Tile("Rain today", String.format(Locale.getDefault(), "%.1f mm", today.rainMm))
@@ -1274,21 +1316,49 @@ private fun CalendarDetail(use24h: Boolean) {
     val gridStart = month.atDay(1).with(TemporalAdjusters.previousOrSame(firstDow))
     val weeks = ((month.atDay(1).dayOfWeek.value - firstDow.value + 7) % 7 + month.lengthOfMonth() + 6) / 7
 
-    LaunchedEffect(month) {
+    // Asked for right here; the sheet fills in as soon as it is allowed
+    var allowed by remember { mutableStateOf(repo.hasPermission()) }
+    var askedAt by remember { mutableStateOf(0L) }
+    val askCalendar = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        allowed = granted
+        // Refused without a question: Android stopped asking, only the app's settings page can allow it
+        if (!granted && System.currentTimeMillis() - askedAt < 400L) {
+            startSafely(
+                context,
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.fromParts("package", context.packageName, null)
+                )
+            )
+        }
+    }
+    LifecycleResumeEffect(Unit) {
+        allowed = repo.hasPermission()
+        onPauseOrDispose { }
+    }
+
+    LaunchedEffect(month, allowed) {
         monthEvents = repo.loadRange(gridStart.minusDays(1).startMs(), gridStart.plusDays(weeks * 7L + 1).startMs())
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(allowed) {
         upcoming = repo.loadRange(today.startMs(), today.plusDays(150).startMs())
     }
 
-    if (!repo.hasPermission()) {
+    if (!allowed) {
         SheetHeader(Icons.Outlined.CalendarMonth, "Calendar", "No access to your calendar")
         Text(
-            "Turn on Calendar in Home screen settings to see your schedule and holidays here.",
+            "Allow it to see your schedule and holidays here. Your events stay on this phone.",
             style = MaterialTheme.typography.bodyMedium,
             color = cs.onSurfaceVariant
         )
-        Button(onClick = { SystemActions.openCalendarApp(context) }, modifier = Modifier.fillMaxWidth().height(46.dp)) { Text("Open Calendar") }
+        Button(
+            onClick = {
+                askedAt = System.currentTimeMillis()
+                askCalendar.launch(android.Manifest.permission.READ_CALENDAR)
+            },
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) { Text("Allow calendar access") }
+        OutlinedButton(onClick = { SystemActions.openCalendarApp(context) }, modifier = Modifier.fillMaxWidth().height(46.dp)) { Text("Open Calendar app") }
         return
     }
 
@@ -1301,8 +1371,8 @@ private fun CalendarDetail(use24h: Boolean) {
         title = month.format(DateTimeFormatter.ofPattern("MMMM yyyy", loc)),
         subtitle = (if (weekCount == 1) "1 event" else "$weekCount events") + " in the next 7 days",
         trailing = {
-            IconButton(onClick = { month = month.minusMonths(1) }) { Icon(Icons.Rounded.ChevronLeft, "Previous month", tint = cs.primary) }
-            IconButton(onClick = { month = month.plusMonths(1) }) { Icon(Icons.Rounded.ChevronRight, "Next month", tint = cs.primary) }
+            IconButton(onClick = { month = month.minusMonths(1) }) { Icon(Icons.Rounded.ChevronLeft, "Previous month", tint = accentInk()) }
+            IconButton(onClick = { month = month.plusMonths(1) }) { Icon(Icons.Rounded.ChevronRight, "Next month", tint = accentInk()) }
         }
     )
 
@@ -1362,7 +1432,7 @@ private fun CalendarDetail(use24h: Boolean) {
                                 color = when {
                                     isToday -> cs.onPrimary
                                     !inMonth -> cs.onSurfaceVariant.copy(alpha = 0.45f)
-                                    isHoliday -> cs.primary
+                                    isHoliday -> accentInk()
                                     else -> cs.onSurface
                                 }
                             )
@@ -1428,7 +1498,7 @@ private fun CalendarDetail(use24h: Boolean) {
                 Text(
                     d.format(DateTimeFormatter.ofPattern("EEE d MMM", loc)),
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                    color = cs.primary,
+                    color = accentInk(),
                     modifier = Modifier.width(84.dp)
                 )
                 Text(h.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -1442,9 +1512,9 @@ private fun CalendarDetail(use24h: Boolean) {
                         },
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = cs.primary,
+                        color = onAccentTint(),
                         modifier = Modifier
-                            .background(cs.primary.copy(alpha = 0.16f), CircleShape)
+                            .background(accentTint(0.16f), CircleShape)
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
@@ -1492,7 +1562,7 @@ private fun AgendaRow(ev: CalendarRepository.SheetEvent, use24h: Boolean) {
             Modifier
                 .width(3.dp)
                 .height(34.dp)
-                .background(if (ev.color != 0) Color(ev.color).copy(alpha = 1f) else RAIN_BLUE, RoundedCornerShape(3.dp))
+                .background(if (ev.color != 0) Color(ev.color).copy(alpha = 1f) else sheetColors().rain, RoundedCornerShape(3.dp))
         )
         Spacer(Modifier.width(10.dp))
         Text(
@@ -1505,7 +1575,7 @@ private fun AgendaRow(ev: CalendarRepository.SheetEvent, use24h: Boolean) {
         Text(
             ev.title,
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-            color = if (ev.isHoliday) cs.primary else cs.onSurface,
+            color = if (ev.isHoliday) accentInk() else cs.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
@@ -1589,7 +1659,7 @@ private fun AlarmDetail(use24h: Boolean) {
                     Text(
                         fmtDuration(trigger - now),
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                        color = cs.primary
+                        color = accentInk()
                     )
                 }
             }
@@ -1598,7 +1668,7 @@ private fun AlarmDetail(use24h: Boolean) {
         if (untilMs in 1..(24L * 3_600_000L)) {
             DetailCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.DarkMode, contentDescription = null, tint = Color(0xFF9FB4FF), modifier = Modifier.size(22.dp))
+                    Icon(Icons.Rounded.DarkMode, contentDescription = null, tint = sheetColors().sleep, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(

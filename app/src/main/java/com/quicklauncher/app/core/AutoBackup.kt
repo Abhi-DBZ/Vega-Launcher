@@ -81,13 +81,18 @@ object AutoBackup {
             app.settings.setLastAutoBackupMs(System.currentTimeMillis())
             null
         }.getOrElse { e ->
-            if (e is SecurityException) "Vega lost access to the backup folder. Choose it again."
+            if (e is SecurityException) LOST_ACCESS
             else "Backup failed: ${e.message ?: e.javaClass.simpleName}"
         }
-    }
+    }.also { context.launcherApp.settings.setAutoBackupError(it) }
+
+    const val LOST_ACCESS = "Vega lost access to the backup folder. Choose it again."
 }
 
 class AutoBackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result =
-        if (AutoBackup.backupNow(applicationContext) == null) Result.success() else Result.failure()
+    override suspend fun doWork(): Result {
+        val problem = AutoBackup.backupNow(applicationContext) ?: return Result.success()
+        // A busy or offline folder may work a little later; a lost one won't until it is chosen again
+        return if (problem != AutoBackup.LOST_ACCESS && runAttemptCount < 3) Result.retry() else Result.failure()
+    }
 }

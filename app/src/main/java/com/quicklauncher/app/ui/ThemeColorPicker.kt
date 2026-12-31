@@ -8,16 +8,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -25,9 +21,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,8 +37,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /**
- * Compact theme colour chooser: one swipeable row of swatches (custom picker first, then the
- * monochromes and presets), with "All colors" to open them as a grid.
+ * Compact theme colour chooser: one fixed row of swatches (custom picker first, then the
+ * current colour and a few presets), with "All colors" to open every preset as a grid.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -61,11 +55,11 @@ fun ThemeColorPicker(
         isCustom -> "Custom #" + String.format("%06X", seedColor and 0xFFFFFF)
         else -> PRESET_COLORS.first { it.second == seedColor }.first
     }
-    val listState = rememberLazyListState()
-    LaunchedEffect(Unit) {
-        // Bring the current colour into view (+1: the custom swatch comes first)
-        val idx = PRESET_COLORS.indexOfFirst { it.second == seedColor }
-        if (!usingMonet && idx > 3) listState.scrollToItem((idx + 1 - 2).coerceAtLeast(0))
+    // Set when the row opens (and after "All colors" closes), so picking never reorders it
+    val shortRow = remember(showAll) {
+        val first = PRESET_COLORS.take(SHORT_ROW - 1)
+        val current = PRESET_COLORS.firstOrNull { it.second == seedColor }
+        if (current == null || current in first) first else listOf(current) + first.dropLast(1)
     }
 
     Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp)) {
@@ -78,7 +72,7 @@ fun ThemeColorPicker(
                 Text(
                     text = selectedName,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
+                    color = accentInk()
                 )
             }
             TextButton(onClick = { showAll = !showAll }) {
@@ -98,20 +92,21 @@ fun ThemeColorPicker(
                 }
             }
         } else {
-            LazyRow(
-                state = listState,
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
             ) {
-                item(key = "custom") { CustomSwatch(selected = isCustom, color = seedColor, onClick = onCustom) }
-                items(PRESET_COLORS, key = { it.first }) { (name, argb) ->
+                CustomSwatch(selected = isCustom, color = seedColor, onClick = onCustom)
+                shortRow.forEach { (name, argb) ->
                     ColorSwatch(name, argb, selected = !usingMonet && seedColor == argb) { onPick(argb) }
                 }
             }
         }
     }
 }
+
+/** Swatches in the closed row, the custom one included. */
+private const val SHORT_ROW = 6
 
 /** 40dp touch target: a 30dp colour dot, with a ring around it when selected. */
 @Composable

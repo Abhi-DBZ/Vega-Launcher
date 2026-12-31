@@ -1,5 +1,40 @@
 # Changelog
 
+## v0.30.0
+### Fixed
+- **Full Home**: When your apps don't fit on the screen, Home now scrolls instead of cutting off the last ones
+- **Restore**: A backup now also brings back Glass, monochrome menus, the hidden apps lock, step goal, charge alerts and the other settings it used to forget
+- **Next event**: The line under the clock shows your next meeting. An all-day event such as a birthday no longer hides it, and events for the next day say Tomorrow
+- **Steps after midnight**: Steps taken around midnight are shared between the two days instead of getting lost. The daily average only counts days that have data
+- **Status bar icons**: They turn dark on light pages, so you can always read them
+- **Weather in other time zones**: Rain times are right for a city in another time zone, and the weather refreshes when you come back to Home
+- **Moved and updated apps**: An app that changes its icon keeps its place on Home and in folders, and new icons show up without a restart. Removing a work copy leaves the personal one alone
+- **Missing widgets**: A widget whose app is gone shows a small "Widget not available" row with Remove, instead of an empty gap
+- **Turning the phone**: Vega stays on the page you were on
+- **Weekly backup**: If a backup fails, Settings says so
+- **Permissions**: A switch only turns on once the permission is given. If Android no longer asks, the right settings page opens
+
+### Glass
+- Folder pop-up, folder editor and both widget sheets are now frosted glass too
+- The wallpaper blurs behind Glass sheets as well, so text is easier to read
+- Glass Settings stays dark and readable when no wallpaper is shown
+
+### Solid
+- The weather sheet is readable in the light theme, and the green, sun and moon colours are stronger there
+- With a grey accent you can now see which option is selected
+- With a very dark accent such as Navy, text and small icons use the normal text colour. The accent itself is not changed
+
+### Easier to use
+- **Undo**: Deleting a folder or taking an app out of it can be undone
+- **Folders**: Long-press an app inside a folder for its menu, with a new Take out button. The editor asks before throwing away changes
+- **Settings search**: Finds more, in any word order, and scrolls to the option it found
+- **Back in Settings**: Returns to the page you came from
+- **Home menu**: Clearer names, and you can drag the menu down to close it
+- **Notification cards**: Bigger buttons, and an open card no longer shows Open and Dismiss twice
+- **Gesture pickers**: Your current choice is ticked
+- **Look page**: Solid or Glass is now one clear choice with pictures, and the tabs and colours fit without scrolling sideways
+- Many small wording and spacing fixes
+
 ## v0.29.2
 ### 🐛 Bug Fixes
 - **Glass Drop-down Menus**: Option menus (such as the app animation choices in Settings, or the pickers in the clock sheet) were see-through in the Glass style, so their text ran over the page behind. They now open on a solid dark panel with the thin glass edge

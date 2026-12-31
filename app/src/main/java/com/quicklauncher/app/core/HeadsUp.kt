@@ -11,6 +11,33 @@ object HeadsUp {
     private const val HOUR_MS = 3_600_000L
     private const val LOOK_AHEAD_MS = 3 * HOUR_MS
 
+    /** Reads the forecast's hours, which are in the city's own time zone. */
+    fun hourFormat(forecast: WeatherForecast): SimpleDateFormat =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).apply {
+            forecast.utcOffsetSeconds?.let { timeZone = java.util.SimpleTimeZone(it * 1000, "city") }
+        }
+
+    /** "Next · 3:00 PM · Review", "Next · Tomorrow 9:00 AM · …", "Now · until 4:00 PM · …" or "Next · All day · …". */
+    fun eventText(
+        event: com.quicklauncher.app.data.CalendarEventSummary,
+        nowMs: Long,
+        use24h: Boolean,
+        zone: java.time.ZoneId = java.time.ZoneId.systemDefault()
+    ): String {
+        fun day(ms: Long, z: java.time.ZoneId) = java.time.Instant.ofEpochMilli(ms).atZone(z).toLocalDate()
+        val time = SimpleDateFormat(if (use24h) "HH:mm" else "h:mm a", Locale.getDefault()).apply {
+            timeZone = java.util.TimeZone.getTimeZone(zone)
+        }
+        val today = day(nowMs, zone)
+        val start = day(event.startTimeMs, if (event.allDay) java.time.ZoneOffset.UTC else zone)
+        return when {
+            event.allDay -> "Next · ${if (start > today) "Tomorrow" else "All day"} · ${event.title}"
+            nowMs - event.startTimeMs > 10L * 60_000L && event.endTimeMs > nowMs ->
+                "Now · until ${time.format(Date(event.endTimeMs))} · ${event.title}"
+            else -> "Next · ${if (start > today) "Tomorrow " else ""}${time.format(Date(event.startTimeMs))} · ${event.title}"
+        }
+    }
+
     private fun isRain(code: Int) = code in 51..67 || code in 80..82 || code in 95..99
     private fun isSnow(code: Int) = code in 71..77 || code in 85..86
 
@@ -20,7 +47,7 @@ object HeadsUp {
      */
     fun rainText(forecast: WeatherForecast?, nowMs: Long, use24h: Boolean): String? {
         if (forecast == null || nowMs - forecast.updatedAtMs > LOOK_AHEAD_MS) return null
-        val parse = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US)
+        val parse = hourFormat(forecast)
         for (h in forecast.hourly) {
             val start = runCatching { parse.parse(h.time)?.time }.getOrNull() ?: continue
             if (start + HOUR_MS <= nowMs) continue

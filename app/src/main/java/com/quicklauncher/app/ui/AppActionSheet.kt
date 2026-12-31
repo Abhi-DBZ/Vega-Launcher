@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
@@ -70,7 +72,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -140,6 +141,8 @@ fun AppActionSheet(
     onSetCustomIcon: (String?) -> Unit = {},
     onLaunchShortcut: (AppShortcutItem) -> Unit,
     onAddToFolder: (HomeFolder) -> Unit = {},
+    /** Set when the sheet was opened from inside a folder. */
+    onRemoveFromFolder: (() -> Unit)? = null,
     onCreateFolderWithApp: (String) -> Unit = {},
     onAppInfo: () -> Unit,
     onUninstall: () -> Unit
@@ -294,7 +297,7 @@ fun AppActionSheet(
                         Icon(
                             imageVector = (if (glass) Icons.Outlined.Edit else Icons.Rounded.Edit),
                             contentDescription = "Edit icon and name",
-                            tint = if (currentCustomIconSpec.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (currentCustomIconSpec.isNotBlank()) accentInk() else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(21.dp)
                         )
                     }
@@ -308,7 +311,7 @@ fun AppActionSheet(
                         Icon(
                             imageVector = if (isFavorite) Icons.Rounded.Favorite else (if (glass) Icons.Outlined.FavoriteBorder else Icons.Rounded.FavoriteBorder),
                             contentDescription = if (isFavorite) "Remove from Favorites" else "Add to Favorites",
-                            tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (isFavorite) accentInk() else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -320,8 +323,8 @@ fun AppActionSheet(
                     Surface(
                         onClick = {
                             dismissAnimated {
-                                if (!NotificationStore.openPreview(notif)) {
-                                    appRepository.launchApp(app)
+                                if (!NotificationStore.openPreview(notif) && !appRepository.launchApp(app)) {
+                                    VegaMessage.show("${app.displayLabel} could not be opened")
                                 }
                             }
                         },
@@ -339,7 +342,7 @@ fun AppActionSheet(
                             Icon(
                                 imageVector = (if (glass) Icons.Outlined.Notifications else Icons.Rounded.Notifications),
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = accentInk(),
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(10.dp))
@@ -395,7 +398,7 @@ fun AppActionSheet(
                         Icon(
                             imageVector = (if (glass) Icons.Outlined.Bolt else Icons.Rounded.Bolt),
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = accentInk(),
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(10.dp))
@@ -465,7 +468,14 @@ fun AppActionSheet(
                 val quickActions = buildList {
                     if (isFavorite && canMoveUp) add(QuickActionSpec((if (glass) Icons.Outlined.ArrowUpward else Icons.Rounded.ArrowUpward), "Up", onClick = onMoveUp))
                     if (isFavorite && canMoveDown) add(QuickActionSpec((if (glass) Icons.Outlined.ArrowDownward else Icons.Rounded.ArrowDownward), "Down", onClick = onMoveDown))
-                    add(QuickActionSpec((if (glass) Icons.Outlined.CreateNewFolder else Icons.Rounded.CreateNewFolder), "Folder") { showFolderDialog = true })
+                    if (onRemoveFromFolder != null) {
+                        add(QuickActionSpec((if (glass) Icons.Outlined.FolderOff else Icons.Rounded.FolderOff), "Take out") {
+                            onRemoveFromFolder()
+                            dismissAnimated()
+                        })
+                    } else {
+                        add(QuickActionSpec((if (glass) Icons.Outlined.CreateNewFolder else Icons.Rounded.CreateNewFolder), "Folder") { showFolderDialog = true })
+                    }
                     add(
                         QuickActionSpec(
                             icon = if (isHidden) (if (glass) Icons.Outlined.Visibility else Icons.Rounded.Visibility) else (if (glass) Icons.Outlined.VisibilityOff else Icons.Rounded.VisibilityOff),
@@ -577,7 +587,7 @@ fun AppActionSheet(
                             Icon(
                                 imageVector = Icons.Rounded.Folder,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = accentInk(),
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.width(12.dp))
@@ -590,7 +600,7 @@ fun AppActionSheet(
                                 Text(
                                     text = "Added",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = accentInk()
                                 )
                             }
                         }
@@ -669,7 +679,7 @@ private fun PopupQuickAction(
         Surface(
             shape = CircleShape,
             color = if (highlighted) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                accentTint(0.18f)
             } else {
                 MaterialTheme.colorScheme.surfaceContainerHighest
             },
@@ -681,7 +691,7 @@ private fun PopupQuickAction(
                     imageVector = icon,
                     contentDescription = label,
                     tint = when {
-                        highlighted -> MaterialTheme.colorScheme.primary
+                        highlighted -> onAccentTint()
                         glass -> Glass.Ink
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },

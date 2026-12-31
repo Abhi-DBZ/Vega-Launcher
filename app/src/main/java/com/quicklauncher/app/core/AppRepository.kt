@@ -32,6 +32,20 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 
+/**
+ * Saved app keys ("package/Activity", plus "#n" for a work copy) whose launcher entry is gone while
+ * the same app now has exactly one entry that has only just appeared: old key → new key.
+ */
+internal fun findMovedKeys(saved: Set<String>, installed: List<String>, fresh: Set<String>): Map<String, String> {
+    val present = installed.toSet()
+    fun owner(key: String) = key.substringBefore('/') + "#" + key.substringAfter('#', "")
+    val byOwner = installed.groupBy { owner(it) }
+    return saved.filter { it.contains('/') && it !in present }.mapNotNull { old ->
+        val only = byOwner[owner(old)]?.singleOrNull() ?: return@mapNotNull null
+        if (only in fresh && only !in saved) old to only else null
+    }.toMap()
+}
+
 class AppRepository(
     private val context: Context,
     private val settings: SettingsStore
@@ -68,14 +82,24 @@ class AppRepository(
 
     private val launcherCallback = object : LauncherApps.Callback() {
         override fun onPackageRemoved(packageName: String, user: UserHandle) {
-            settings.removeAppReferences(packageName)
+            val serial = if (user == Process.myUserHandle()) null
+            else runCatching { userManager.getSerialNumberForUser(user) }.getOrNull()
+            settings.removeAppReferences(packageName, serial)
             refresh()
         }
 
-        override fun onPackageAdded(packageName: String, user: UserHandle) = refresh()
-        override fun onPackageChanged(packageName: String, user: UserHandle) = refresh()
+        override fun onPackageAdded(packageName: String, user: UserHandle) = appUpdated(packageName)
+        override fun onPackageChanged(packageName: String, user: UserHandle) = appUpdated(packageName)
         override fun onPackagesAvailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) = refresh()
         override fun onPackagesUnavailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) = refresh()
+    }
+
+    /** Told about every installed, updated or changed app, so its icon can be loaded again. */
+    var onAppUpdated: ((String) -> Unit)? = null
+
+    private fun appUpdated(packageName: String) {
+        onAppUpdated?.invoke(packageName)
+        refresh()
     }
 
     private val packageReceiver = object : BroadcastReceiver() {
@@ -86,6 +110,8 @@ class AppRepository(
                 pkg != null
             ) {
                 settings.removeAppReferences(pkg)
+            } else if (pkg != null) {
+                onAppUpdated?.invoke(pkg)
             }
             refresh()
         }
@@ -114,13 +140,32 @@ class AppRepository(
         refresh()
     }
 
+    private val refreshLock = kotlinx.coroutines.sync.Mutex()
+    /** When each launcher entry turned up; only fresh ones can take over a missing entry. */
+    private val firstSeenMs = HashMap<String, Long>()
+
     fun refresh() {
         scope.launch {
-            val scanned = scanAllProfiles()
-            _rawApps.value = scanned
-            saveCache(scanned)
-            if (!settings.favoritesInitialized && scanned.isNotEmpty()) {
-                seedDefaultFavorites(scanned)
+            refreshLock.lock()
+            try {
+                val scanned = scanAllProfiles()
+                val known = _rawApps.value.mapTo(HashSet()) { it.componentKey }
+                if (scanned.isNotEmpty() && known.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    scanned.forEach { if (it.componentKey !in known) firstSeenMs[it.componentKey] = now }
+                    findMovedKeys(
+                        saved = settings.savedAppKeys(),
+                        installed = scanned.map { it.componentKey },
+                        fresh = firstSeenMs.filterValues { now - it < 10L * 60 * 1000 }.keys
+                    ).forEach { (old, new) -> settings.replaceAppKey(old, new) }
+                }
+                _rawApps.value = scanned
+                saveCache(scanned)
+                if (!settings.favoritesInitialized && scanned.isNotEmpty()) {
+                    seedDefaultFavorites(scanned)
+                }
+            } finally {
+                refreshLock.unlock()
             }
         }
     }
@@ -273,6 +318,8 @@ class AppRepository(
     fun uninstallApp(entry: AppEntry) {
         val intent = Intent(Intent.ACTION_DELETE).apply {
             data = Uri.fromParts("package", entry.packageName, null)
+            // A work or cloned app: without its user Android offers to remove the personal copy
+            userManager.getUserForSerialNumber(entry.userSerialNumber)?.let { putExtra(Intent.EXTRA_USER, it) }
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(intent) }

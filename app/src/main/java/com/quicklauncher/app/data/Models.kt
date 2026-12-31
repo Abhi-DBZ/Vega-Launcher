@@ -147,11 +147,11 @@ enum class HomeHeaderPosition(val code: Int, val label: String) {
 }
 
 enum class HomeButtonStyle(val code: Int, val label: String) {
-    ACCENT_FILLED(0, "Theme Accent"),
-    TONAL(1, "Soft Tonal"),
-    SURFACE_GLASS(2, "Adaptive Surface"),
-    OUTLINED(3, "Minimal Outline"),
-    ICON_ONLY(4, "Floating Icon");
+    ACCENT_FILLED(0, "Accent"),
+    TONAL(1, "Soft tonal"),
+    SURFACE_GLASS(2, "Glass"),
+    OUTLINED(3, "Outline"),
+    ICON_ONLY(4, "Icon only");
 
     companion object {
         fun fromCode(code: Int): HomeButtonStyle = entries.firstOrNull { it.code == code } ?: TONAL
@@ -352,7 +352,9 @@ data class WeatherForecast(
     val weatherCode: Int,
     val isDay: Boolean,
     val hourly: List<HourForecast>,
-    val daily: List<DayForecast>
+    val daily: List<DayForecast>,
+    /** The city's offset from UTC, for turning its local hours into real moments; null = unknown. */
+    val utcOffsetSeconds: Int? = null
 )
 
 data class HourForecast(val time: String, val temperatureC: Double, val weatherCode: Int, val isDay: Boolean, val rainChance: Int)
@@ -622,7 +624,8 @@ enum class StatusIconTheme(
 data class CalendarEventSummary(
     val title: String,
     val startTimeMs: Long,
-    val allDay: Boolean
+    val allDay: Boolean,
+    val endTimeMs: Long = startTimeMs
 )
 
 data class MediaPlaybackState(

@@ -47,7 +47,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -259,7 +258,7 @@ private fun PickFavoritesPage(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "${favorites.size} selected — 5 to 8 apps keep your home screen clean.",
+            text = "${favorites.size} selected. 5 to 7 apps keep your home screen clean.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -305,7 +304,7 @@ private fun PickFavoritesPage(
                         Icon(
                             imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                             contentDescription = null,
-                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (selected) accentInk() else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -365,8 +364,14 @@ private fun PermissionsSetupPage(
     isDefaultHome: Boolean,
     onRequestDefaultHome: () -> Unit
 ) {
-    val notifGranted = NotificationStore.isAccessGranted(context)
-    val lockGranted = LauncherAccessibilityService.isEnabled(context)
+    // Checked again each time Vega comes back from a system screen, so "Allowed" shows right away
+    var resumeTick by remember { mutableStateOf(0) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        resumeTick++
+        onPauseOrDispose { }
+    }
+    val notifGranted = remember(resumeTick) { NotificationStore.isAccessGranted(context) }
+    val lockGranted = remember(resumeTick) { LauncherAccessibilityService.isEnabled(context) }
 
     Column(
         modifier = Modifier
@@ -380,7 +385,7 @@ private fun PermissionsSetupPage(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "You can enable these now or anytime later from Settings → Permissions.",
+            text = "You can enable these now or anytime later from Settings > Permissions.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -396,7 +401,7 @@ private fun PermissionsSetupPage(
         SetupActionCard(
             icon = Icons.Rounded.Notifications,
             title = "Notification Access (optional)",
-            subtitle = "On-device only — powers unread dots, inline previews & music controls",
+            subtitle = "On this phone only: unread dots, inline previews & music controls",
             granted = notifGranted,
             onClick = { SystemActions.openNotificationListenerSettings(context) }
         )
@@ -428,14 +433,14 @@ private fun HighlightPill(
         ) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                color = accentTint(),
                 modifier = Modifier.size(40.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = onAccentTint(),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -474,7 +479,7 @@ private fun SetupActionCard(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = accentInk(),
                 modifier = Modifier.size(24.dp)
             )
             Spacer(Modifier.width(14.dp))

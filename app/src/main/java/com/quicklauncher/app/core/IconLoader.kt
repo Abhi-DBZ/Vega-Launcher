@@ -318,9 +318,30 @@ class IconLoader(private val context: Context) {
         "styled:${shape.code}|$packPackage|$surfaceArgb|$customSpec|$componentKey"
     }
 
+    private val _version = kotlinx.coroutines.flow.MutableStateFlow(0)
+    /** Goes up when stored icons were dropped; icons on screen load again when it changes. */
+    val version: kotlinx.coroutines.flow.StateFlow<Int> = _version
+
+    /** An app was updated or changed: forget its icon. An icon pack: forget everything drawn from it. */
+    fun forgetPackage(packageName: String) {
+        if (packCache.containsKey(packageName) || packStamps.containsKey(packageName)) {
+            packCache.remove(packageName)
+            packStamps.remove(packageName)
+            bitmapCache.evictAll()
+            _version.value++
+            return
+        }
+        val mine = bitmapCache.snapshot().keys.filter { it.contains("|$packageName/") }
+        if (mine.isEmpty()) return
+        mine.forEach { bitmapCache.remove(it) }
+        _version.value++
+    }
+
     fun clearCache() {
         bitmapCache.evictAll()
+        packCache.clear()
         packStamps.clear()
+        _version.value++
         // Icon pack changed: the stored icons are of no use any more
         Thread { runCatching { diskDir.listFiles()?.forEach { it.delete() } } }.start()
     }

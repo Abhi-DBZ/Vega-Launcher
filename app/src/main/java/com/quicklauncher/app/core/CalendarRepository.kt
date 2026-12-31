@@ -12,6 +12,30 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 
+/**
+ * What the line under the clock shows: the next event with a time (one that began in the last ten
+ * minutes still counts), else a meeting that is running, else an all-day event of today, then
+ * tomorrow. All-day events are stored in UTC, so their day is read in UTC.
+ */
+internal fun pickNextEvent(
+    events: List<CalendarEventSummary>,
+    nowMs: Long,
+    zone: java.time.ZoneId = java.time.ZoneId.systemDefault()
+): CalendarEventSummary? {
+    val timed = events.filter { !it.allDay }.sortedBy { it.startTimeMs }
+    timed.firstOrNull { it.startTimeMs >= nowMs - 10L * 60_000L }?.let { return it }
+    timed.firstOrNull { it.endTimeMs > nowMs }?.let { return it }
+    val today = java.time.Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+    val wholeDay = events.filter { it.allDay }
+    fun covers(e: CalendarEventSummary, day: java.time.LocalDate): Boolean {
+        val first = java.time.Instant.ofEpochMilli(e.startTimeMs).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+        // The end is midnight after the last day
+        val end = java.time.Instant.ofEpochMilli(e.endTimeMs).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+        return day == first || (day > first && day < end)
+    }
+    return wholeDay.firstOrNull { covers(it, today) } ?: wholeDay.firstOrNull { covers(it, today.plusDays(1)) }
+}
+
 class CalendarRepository(private val context: Context) {
     private val _nextEvent = MutableStateFlow<CalendarEventSummary?>(null)
     val nextEvent: StateFlow<CalendarEventSummary?> = _nextEvent
@@ -115,6 +139,7 @@ class CalendarRepository(private val context: Context) {
         out
     }
 
+    /** Events the user can see and hasn't declined; the line picks one with [pickNextEvent]. */
     private fun queryNextEvent(): CalendarEventSummary? {
         val now = System.currentTimeMillis()
         val endWindow = now + 24L * 60L * 60L * 1000L
@@ -126,25 +151,32 @@ class CalendarRepository(private val context: Context) {
         val projection = arrayOf(
             CalendarContract.Instances.TITLE,
             CalendarContract.Instances.BEGIN,
-            CalendarContract.Instances.ALL_DAY
+            CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.SELF_ATTENDEE_STATUS
         )
 
         return runCatching {
             context.contentResolver.query(
                 uriBuilder.build(),
                 projection,
-                "${CalendarContract.Instances.END} >= ?",
-                arrayOf(now.toString()),
+                "${CalendarContract.Instances.VISIBLE} = 1",
+                null,
                 "${CalendarContract.Instances.BEGIN} ASC"
             )?.use { cursor ->
+                val found = mutableListOf<CalendarEventSummary>()
                 while (cursor.moveToNext()) {
                     val title = cursor.getString(0)?.trim().orEmpty()
                     if (title.isEmpty()) continue
-                    val begin = cursor.getLong(1)
-                    val allDay = cursor.getInt(2) == 1
-                    return@use CalendarEventSummary(title = title, startTimeMs = begin, allDay = allDay)
+                    if (cursor.getInt(4) == CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED) continue
+                    found += CalendarEventSummary(
+                        title = title,
+                        startTimeMs = cursor.getLong(1),
+                        allDay = cursor.getInt(2) == 1,
+                        endTimeMs = cursor.getLong(3)
+                    )
                 }
-                null
+                pickNextEvent(found, now)
             }
         }.getOrNull()
     }

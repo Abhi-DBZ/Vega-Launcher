@@ -99,7 +99,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -116,6 +115,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -123,8 +123,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
@@ -201,65 +204,141 @@ private enum class LookSubSection(val label: String) {
 private data class SettingsSearchEntry(
     val title: String,
     val keywords: String,
-    val category: SettingsCategory
+    val category: SettingsCategory,
+    /** The section heading on that page; the page scrolls to it. */
+    val section: String
 )
+
+// Section headings, shared by the pages and the search so a result always finds its place
+private const val SEC_CLOCK = "Clock"
+private const val SEC_STATUS = "Status line"
+private const val SEC_WEATHER = "Weather (Open-Meteo)"
+private const val SEC_CALENDAR = "Calendar & Music"
+private const val SEC_WIDGETS = "Home Widgets"
+private const val SEC_STYLE = "Style"
+private const val SEC_COLORS = "Colors & Theme"
+private const val SEC_WALLPAPER = "Wallpaper & Display"
+private const val SEC_TEXT = "Text & Sizes"
+private const val SEC_ICONS = "Icons, Packs & Folder Theme"
+private const val SEC_BUTTON = "Home Floating Button"
+private const val SEC_FAVORITES = "Favorites"
+private const val SEC_FOLDERS = "Home Folders"
+private const val SEC_DRAWER = "App Drawer & Alphabet Wave"
+private const val SEC_NOTIFICATIONS = "Notifications"
+private const val SEC_HOME_GESTURES = "Home screen gestures"
+private const val SEC_BUTTON_GESTURES = "Floating button gestures"
+private const val SEC_ANIMATIONS = "App animations"
+private const val SEC_ACCESS = "Access & Services"
+private const val SEC_APP = "App"
+private const val SEC_BACKUP = "Backup & restore"
 
 private val SETTINGS_SEARCH_INDEX = listOf(
-    SettingsSearchEntry("Time format & clock placement", "clock time date 12h 24h position above apps top", SettingsCategory.FEATURES),
-    SettingsSearchEntry("Battery percentage, daily steps & bar order", "battery steps counter order percent only icon", SettingsCategory.FEATURES),
-    SettingsSearchEntry("Weather forecast, city & GPS", "weather temperature forecast city gps celsius fahrenheit", SettingsCategory.FEATURES),
-    SettingsSearchEntry("Calendar next event & music player", "calendar agenda music media controls album art player background", SettingsCategory.FEATURES),
-    SettingsSearchEntry("Clock style & status icon theme", "clock style status icon theme weather color", SettingsCategory.FEATURES),
-    SettingsSearchEntry("Inline notifications & quick dismiss", "notifications preview reply dismiss badges dots", SettingsCategory.NOTIFICATIONS),
-    SettingsSearchEntry("Home widgets, replace clock & fill screen", "widget add pin stack resize move replace clock fill screen", SettingsCategory.FEATURES),
-    SettingsSearchEntry("Theme, Monet wallpaper colors & OxygenOS Red", "theme dark light amoled black monet monochrome oxygenos red color", SettingsCategory.LOOK),
-    SettingsSearchEntry("Text sizes: app names, clock, weather, battery, steps", "font size slider app name drawer text size clock weather battery steps alignment", SettingsCategory.LOOK),
-    SettingsSearchEntry("Wallpaper, status bar & auto-rotate", "wallpaper tint scrim status bar hide auto rotate rotation portrait landscape", SettingsCategory.LOOK),
-    SettingsSearchEntry("Exact accent color & Monet", "exact accent tint monet wallpaper colors", SettingsCategory.LOOK),
-    SettingsSearchEntry("Icon pack, custom icons, shape & size", "icon pack folder shape circle squircle teardrop size resize tint", SettingsCategory.LOOK),
-    SettingsSearchEntry("Home floating button theme", "floating button search circle icon style", SettingsCategory.LOOK),
-    SettingsSearchEntry("App opening & closing animations", "animation open close transition zoom slide fade grow reveal spring back to app", SettingsCategory.GESTURES),
-    SettingsSearchEntry("Favorites & max count", "favorites reorder remove limit move", SettingsCategory.HOME_APPS),
-    SettingsSearchEntry("Home folders & shortcuts", "folder group shortcuts apps icon pack", SettingsCategory.HOME_APPS),
-    SettingsSearchEntry("Hidden apps & Alphabet Wave", "hidden alphabet wave drawer keyboard", SettingsCategory.HOME_APPS),
-    SettingsSearchEntry("Home gestures, floating button gestures & app animations", "gestures swipe left up down double tap long press customize button animation open close", SettingsCategory.GESTURES),
-    SettingsSearchEntry("Default home, notifications & step permissions", "permissions default home notification lock steps activity", SettingsCategory.PERMISSIONS),
-    SettingsSearchEntry("Updates, backup & about", "update release download backup export import restore guide about github version", SettingsCategory.BACKUP),
-    SettingsSearchEntry("Daily update check & weekly backup", "automatic auto update check daily weekly backup folder", SettingsCategory.BACKUP),
-    SettingsSearchEntry("Rain alert", "rain alert umbrella forecast shower storm snow weather", SettingsCategory.FEATURES),
-    SettingsSearchEntry("Holiday heads-up", "holiday festival tomorrow today calendar", SettingsCategory.FEATURES),
-    SettingsSearchEntry("Step goal ring", "steps goal ring progress walk", SettingsCategory.FEATURES),
-    SettingsSearchEntry("Battery care: unplug reminder & heat warning", "battery charging unplug 80 90 limit health heat hot temperature reminder", SettingsCategory.FEATURES),
-    SettingsSearchEntry("Lock hidden apps", "lock hidden apps fingerprint pin face private secure", SettingsCategory.HOME_APPS),
-    SettingsSearchEntry("Pure black dark mode & monochrome menus", "pure black amoled dark mode monochrome grey menus", SettingsCategory.LOOK),
-    SettingsSearchEntry("Sheet background: Solid or Glass", "sheet background glass frosted blur transparent solid popup menu", SettingsCategory.LOOK)
+    // Home screen
+    SettingsSearchEntry("Time format", "clock time 12h 24h 12 24 hour am pm", SettingsCategory.FEATURES, SEC_CLOCK),
+    SettingsSearchEntry("Clock placement", "clock date position above below apps top", SettingsCategory.FEATURES, SEC_CLOCK),
+    SettingsSearchEntry("Clock style", "clock face design digital date", SettingsCategory.FEATURES, SEC_CLOCK),
+    SettingsSearchEntry("Status icon theme", "status icons weather battery steps color style", SettingsCategory.FEATURES, SEC_STATUS),
+    SettingsSearchEntry("Color weather icons", "weather icon colour multicolor monochrome", SettingsCategory.FEATURES, SEC_STATUS),
+    SettingsSearchEntry("Battery percentage & display", "battery percent only icon status", SettingsCategory.FEATURES, SEC_STATUS),
+    SettingsSearchEntry("Daily steps counter", "steps walk walking pedometer activity", SettingsCategory.FEATURES, SEC_STATUS),
+    SettingsSearchEntry("Step goal ring", "steps goal ring progress walk", SettingsCategory.FEATURES, SEC_STATUS),
+    SettingsSearchEntry("Battery care: unplug reminder & heat warning", "battery charging unplug 80 90 limit health heat hot temperature reminder", SettingsCategory.FEATURES, SEC_STATUS),
+    SettingsSearchEntry("Status bar order", "order arrange weather battery steps left right", SettingsCategory.FEATURES, SEC_STATUS),
+    SettingsSearchEntry("Weather line", "weather temperature forecast show hide", SettingsCategory.FEATURES, SEC_WEATHER),
+    SettingsSearchEntry("Weather city & device location", "weather city gps location place town", SettingsCategory.FEATURES, SEC_WEATHER),
+    SettingsSearchEntry("Fahrenheit or Celsius", "weather temperature unit degrees celsius fahrenheit", SettingsCategory.FEATURES, SEC_WEATHER),
+    SettingsSearchEntry("Rain alert", "rain alert umbrella forecast shower storm snow weather", SettingsCategory.FEATURES, SEC_WEATHER),
+    SettingsSearchEntry("Weather refresh interval", "weather refresh update interval minutes 30 60 background", SettingsCategory.FEATURES, SEC_WEATHER),
+    SettingsSearchEntry("Next alarm", "alarm clock wake under the clock", SettingsCategory.FEATURES, SEC_CALENDAR),
+    SettingsSearchEntry("Next calendar event", "calendar agenda event meeting", SettingsCategory.FEATURES, SEC_CALENDAR),
+    SettingsSearchEntry("Holiday heads-up", "holiday festival tomorrow today calendar", SettingsCategory.FEATURES, SEC_CALENDAR),
+    SettingsSearchEntry("Music controls & album art", "music media player controls album art cover background now playing", SettingsCategory.FEATURES, SEC_CALENDAR),
+    SettingsSearchEntry("Home widgets", "widget add pin stack resize move placement", SettingsCategory.FEATURES, SEC_WIDGETS),
+    SettingsSearchEntry("Replace clock with widget & fill screen", "widget replace clock fill screen width edge", SettingsCategory.FEATURES, SEC_WIDGETS),
+    // Look
+    SettingsSearchEntry("Style: Solid or Glass", "sheet background glass frosted blur transparent solid popup menu style", SettingsCategory.LOOK, SEC_STYLE),
+    SettingsSearchEntry("Theme: light or dark", "theme dark light system mode night day", SettingsCategory.LOOK, SEC_COLORS),
+    SettingsSearchEntry("Theme color & Monet", "color colour accent monet wallpaper tint oxygenos red custom hex monochrome", SettingsCategory.LOOK, SEC_COLORS),
+    SettingsSearchEntry("Exact accent color", "exact accent tint color colour", SettingsCategory.LOOK, SEC_COLORS),
+    SettingsSearchEntry("Pure black dark mode", "pure black amoled oled dark mode", SettingsCategory.LOOK, SEC_COLORS),
+    SettingsSearchEntry("Monochrome menus", "monochrome grey gray menus", SettingsCategory.LOOK, SEC_COLORS),
+    SettingsSearchEntry("Wallpaper & tint", "wallpaper tint scrim background transparent", SettingsCategory.LOOK, SEC_WALLPAPER),
+    SettingsSearchEntry("Hide status bar", "status bar hide fullscreen clean", SettingsCategory.LOOK, SEC_WALLPAPER),
+    SettingsSearchEntry("Auto-rotate", "auto rotate rotation portrait landscape turn", SettingsCategory.LOOK, SEC_WALLPAPER),
+    SettingsSearchEntry("Font family", "font family typeface serif mono sans text", SettingsCategory.LOOK, SEC_TEXT),
+    SettingsSearchEntry("Text sizes: Home apps, drawer, clock, status", "font text size slider app name drawer clock weather battery steps bigger smaller", SettingsCategory.LOOK, SEC_TEXT),
+    SettingsSearchEntry("Home alignment", "align alignment left center centre right text", SettingsCategory.LOOK, SEC_TEXT),
+    SettingsSearchEntry("Icon pack", "icon pack custom icons theme", SettingsCategory.LOOK, SEC_ICONS),
+    SettingsSearchEntry("Icons on Home and in the drawer", "icons show hide text only home drawer", SettingsCategory.LOOK, SEC_ICONS),
+    SettingsSearchEntry("Icon theme style, shape & size", "icon shape size circle square teardrop hexagon resize tint pastel vivid", SettingsCategory.LOOK, SEC_ICONS),
+    SettingsSearchEntry("Button icon & style", "floating button search circle icon style home", SettingsCategory.LOOK, SEC_BUTTON),
+    // Apps & folders
+    SettingsSearchEntry("Favorites: order & number shown", "favorites favourites reorder remove limit move max count apps", SettingsCategory.HOME_APPS, SEC_FAVORITES),
+    SettingsSearchEntry("Home folders", "folder group shortcuts apps create", SettingsCategory.HOME_APPS, SEC_FOLDERS),
+    SettingsSearchEntry("Hide apps", "hide hidden apps drawer unhide show", SettingsCategory.HOME_APPS, SEC_DRAWER),
+    SettingsSearchEntry("Lock hidden apps", "lock hidden apps fingerprint pin face private secure", SettingsCategory.HOME_APPS, SEC_DRAWER),
+    SettingsSearchEntry("Mark new apps", "mark new apps dot installed recently", SettingsCategory.HOME_APPS, SEC_DRAWER),
+    SettingsSearchEntry("Search contacts", "contacts people drawer search phone", SettingsCategory.HOME_APPS, SEC_DRAWER),
+    SettingsSearchEntry("Search settings pages", "drawer search system settings wifi bluetooth", SettingsCategory.HOME_APPS, SEC_DRAWER),
+    SettingsSearchEntry("Alphabet wave", "alphabet wave letters scrub index a z", SettingsCategory.HOME_APPS, SEC_DRAWER),
+    SettingsSearchEntry("Auto-open keyboard", "keyboard drawer search automatic open", SettingsCategory.HOME_APPS, SEC_DRAWER),
+    // Notifications
+    SettingsSearchEntry("Unread dots", "notifications badges dots unread", SettingsCategory.NOTIFICATIONS, SEC_NOTIFICATIONS),
+    SettingsSearchEntry("Home notification previews", "notifications preview reply dismiss message inline apps", SettingsCategory.NOTIFICATIONS, SEC_NOTIFICATIONS),
+    // Gestures
+    SettingsSearchEntry("Home gestures", "gestures swipe left right up down double tap long press lock screen", SettingsCategory.GESTURES, SEC_HOME_GESTURES),
+    SettingsSearchEntry("Floating button gestures", "gestures button tap double tap swipe action customize", SettingsCategory.GESTURES, SEC_BUTTON_GESTURES),
+    SettingsSearchEntry("QR scanner", "qr scanner scan barcode code camera", SettingsCategory.GESTURES, SEC_BUTTON_GESTURES),
+    SettingsSearchEntry("App opening & closing animations", "animation open close transition zoom slide fade grow reveal spring back to app", SettingsCategory.GESTURES, SEC_ANIMATIONS),
+    // Permissions and About
+    SettingsSearchEntry("Default home app", "default home launcher set", SettingsCategory.PERMISSIONS, SEC_ACCESS),
+    SettingsSearchEntry("Permissions", "permissions access notification accessibility lock location calendar activity steps", SettingsCategory.PERMISSIONS, SEC_ACCESS),
+    SettingsSearchEntry("Updates", "update release download automatic auto daily check github version about", SettingsCategory.BACKUP, SEC_APP),
+    SettingsSearchEntry("What's new", "whats new changes changelog version release notes", SettingsCategory.BACKUP, SEC_APP),
+    SettingsSearchEntry("Welcome guide", "guide tour onboarding welcome help setup", SettingsCategory.BACKUP, SEC_APP),
+    SettingsSearchEntry("Performance check", "performance slow frames stutter smooth lag", SettingsCategory.BACKUP, SEC_APP),
+    SettingsSearchEntry("Backup & restore", "backup export import restore json settings", SettingsCategory.BACKUP, SEC_BACKUP),
+    SettingsSearchEntry("Weekly backup", "automatic auto weekly backup folder", SettingsCategory.BACKUP, SEC_BACKUP)
 )
 
-/** A Vega option found by drawer search. */
-internal data class VegaSettingHit(val title: String, val category: SettingsCategory)
+/** A Vega option found by search: the page it is on and the heading to scroll to. */
+internal data class VegaSettingHit(val title: String, val category: SettingsCategory, val section: String)
 
-/** Vega's own options matching [query]: every word must appear in the title or keywords. */
-internal fun searchVegaSettings(query: String, limit: Int = 3): List<VegaSettingHit> {
+/** Vega's own options matching [query]: every word must appear in the title or keywords, in any order. */
+internal fun searchVegaSettings(query: String, limit: Int = 3, minLength: Int = 3): List<VegaSettingHit> {
     val q = query.trim().lowercase()
-    if (q.length < 3) return emptyList()
+    if (q.length < minLength) return emptyList()
     val words = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
     return SETTINGS_SEARCH_INDEX.asSequence()
         .mapNotNull { e ->
             val title = e.title.lowercase()
-            val hay = "$title ${e.keywords} ${e.category.title.lowercase()}"
+            val hay = "$title ${e.keywords} ${e.section.lowercase()} ${e.category.title.lowercase()}"
             if (!words.all { hay.contains(it) }) return@mapNotNull null
             val score = when {
                 title.startsWith(q) -> 0
                 title.contains(q) -> 1
-                e.keywords.contains(q) -> 2
-                else -> 3
+                words.all { title.contains(it) } -> 2
+                e.keywords.contains(q) -> 3
+                else -> 4
             }
             score to e
         }
         .sortedBy { it.first }
-        .map { VegaSettingHit(it.second.title, it.second.category) }
+        .map { VegaSettingHit(it.second.title, it.second.category, it.second.section) }
         .take(limit)
         .toList()
+}
+
+/** Where a search result wants the next Settings page to scroll to. */
+internal object SettingsJump {
+    /** Heading to scroll to; null when nothing is pending. */
+    var section by mutableStateOf<String?>(null)
+    var y = -1
+
+    fun to(target: String?) {
+        y = -1
+        section = target
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -278,9 +357,11 @@ fun SettingsScreen(
     isDefaultHome: Boolean,
     openWeatherDialogInitially: Boolean,
     onRequestDefaultHome: () -> Unit,
-    onRequestLocationPermission: () -> Unit,
-    onRequestCalendarPermission: () -> Unit,
-    onRequestActivityPermission: () -> Unit = {},
+    // Each asks Android and runs the action only once the permission is there
+    onRequestLocationPermission: (onGranted: () -> Unit) -> Unit,
+    onRequestCalendarPermission: (onGranted: () -> Unit) -> Unit,
+    onRequestActivityPermission: (onGranted: () -> Unit) -> Unit,
+    onOpenAppSettings: () -> Unit,
     onAddWidget: () -> Unit,
     onRemoveWidget: (Int) -> Unit,
     onCreateFolder: () -> Unit = {},
@@ -434,11 +515,37 @@ fun SettingsScreen(
     val notifAccessGranted = remember(resumeTick) { NotificationStore.isAccessGranted(context) }
     val accessibilityEnabled = remember(resumeTick) { LauncherAccessibilityService.isEnabled(context) }
     val calendarGranted = remember(resumeTick) { calendarRepository.hasPermission() }
+    val locationGranted = remember(resumeTick) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+    val autoBackupError by settings.autoBackupError.collectAsState()
+    val backupProblem = autoBackupUri != null && autoBackupError != null
     val activityGranted = remember(resumeTick) {
         android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
             ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACTIVITY_RECOGNITION) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
     }
+
+    // The page to go back to when one page opened another ("Button icon & style" in Gestures)
+    var returnTo by remember { mutableStateOf<SettingsCategory?>(null) }
+    LaunchedEffect(category) { if (category != SettingsCategory.LOOK) returnTo = null }
+    fun goBack() {
+        val back = returnTo
+        when {
+            category == SettingsCategory.MENU && settingsSearchQuery.isNotEmpty() -> settingsSearchQuery = ""
+            back != null -> {
+                returnTo = null
+                lookSubSection = LookSubSection.ALL
+                onSelectCategory(back)
+            }
+            category != SettingsCategory.MENU -> onSelectCategory(SettingsCategory.MENU)
+            else -> onBack()
+        }
+    }
+    BackHandler(
+        enabled = (category == SettingsCategory.MENU && settingsSearchQuery.isNotEmpty()) || returnTo != null
+    ) { goBack() }
 
     // Glass style: see-through page and frosted cards over the wallpaper; the dialogs below stay solid
     val glass = rememberSheetGlass()
@@ -461,13 +568,7 @@ fun SettingsScreen(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = {
-                    if (category != SettingsCategory.MENU) {
-                        onSelectCategory(SettingsCategory.MENU)
-                    } else {
-                        onBack()
-                    }
-                }) {
+                IconButton(onClick = { goBack() }) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                 }
                 Text(
@@ -509,23 +610,29 @@ fun SettingsScreen(
                             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                    AdaptiveChoiceRow(
-                        title = null,
+                    EqualSegments(
                         options = LookSubSection.entries,
                         selected = lookSubSection,
                         labelOf = { it.label },
-                        onSelect = { lookSubSection = it },
-                        horizontalPadding = 0.dp,
-                        chipShape = CircleShape
+                        onSelect = { lookSubSection = it }
                     )
                     }
                 }
                 val settingsBounce = rememberBounceOverscroll()
+                val pageScroll = rememberScrollState()
+                // Opened from a search result: go to that heading once the page is in place
+                LaunchedEffect(activeCat, SettingsJump.section) {
+                    if (SettingsJump.section != null && activeCat != SettingsCategory.MENU) {
+                        kotlinx.coroutines.delay(220)
+                        if (SettingsJump.y > 0) pageScroll.animateScrollTo(SettingsJump.y)
+                        SettingsJump.to(null)
+                    }
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .verticalScroll(rememberScrollState(), overscrollEffect = settingsBounce)
+                        .verticalScroll(pageScroll, overscrollEffect = settingsBounce)
                         .bounceOffset(settingsBounce)
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -594,13 +701,7 @@ fun SettingsScreen(
 
                             val q = settingsSearchQuery.trim().lowercase()
                             if (q.isNotEmpty()) {
-                                val matches = remember(q) {
-                                    SETTINGS_SEARCH_INDEX.filter {
-                                        it.title.lowercase().contains(q) ||
-                                            it.keywords.contains(q) ||
-                                            it.category.title.lowercase().contains(q)
-                                    }
-                                }
+                                val matches = remember(q) { searchVegaSettings(q, limit = 14, minLength = 1) }
                                 SettingsSection("Matching Settings") {
                                     if (matches.isEmpty()) {
                                         Text(
@@ -610,31 +711,31 @@ fun SettingsScreen(
                                             modifier = Modifier.padding(16.dp)
                                         )
                                     } else {
-                                        matches.forEachIndexed { idx, entry ->
+                                        matches.forEach { entry ->
                                             SettingRow(
                                                 title = entry.title,
-                                                subtitle = "Open in ${entry.category.title}",
+                                                subtitle = "${entry.category.title} › ${entry.section}",
                                                 onClick = {
                                                     settingsSearchQuery = ""
+                                                    lookSubSection = LookSubSection.ALL
+                                                    SettingsJump.to(entry.section)
                                                     onSelectCategory(entry.category)
                                                 }
                                             )
-                                            if (idx < matches.lastIndex) {
-                                                HorizontalDivider(
-                                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-                                                )
-                                            }
                                         }
                                     }
                                 }
                             }
 
                             if (!isDefaultHome) {
+                                val cardShape = RoundedCornerShape(if (glass) 22.dp else 18.dp)
                                 Surface(
                                     onClick = onRequestDefaultHome,
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier.fillMaxWidth()
+                                    shape = cardShape,
+                                    color = if (glass) Color.Transparent else MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(if (glass) Modifier.glassPanel(cardShape) else Modifier)
                                 ) {
                                     Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
                                         Text(
@@ -677,7 +778,7 @@ fun SettingsScreen(
                                 CategoryMenuRow(
                                     icon = if (glass) Icons.Outlined.Apps else Icons.Rounded.Apps,
                                     title = "Apps & folders",
-                                    subtitle = "${favoriteApps.size} favorites · ${folders.size} folders · ${hiddenApps.size} hidden",
+                                    subtitle = "${countOf(favoriteApps.size, "favorite")} · ${countOf(folders.size, "folder")} · ${hiddenApps.size} hidden",
                                     showDivider = false,
                                     onClick = { onSelectCategory(SettingsCategory.HOME_APPS) }
                                 )
@@ -686,7 +787,7 @@ fun SettingsScreen(
                                 CategoryMenuRow(
                                     icon = if (glass) Icons.Outlined.Notifications else Icons.Rounded.Notifications,
                                     title = "Notifications",
-                                    subtitle = if (notifAccessGranted) "Unread dots & inline previews" else "Access off — tap to set up",
+                                    subtitle = if (notifAccessGranted) "Unread dots & inline previews" else "Access is off. Tap to set up",
                                     onClick = { onSelectCategory(SettingsCategory.NOTIFICATIONS) }
                                 )
                                 CategoryMenuRow(
@@ -711,8 +812,8 @@ fun SettingsScreen(
                                 CategoryMenuRow(
                                     icon = if (glass) Icons.Outlined.Info else Icons.Rounded.Info,
                                     title = "About",
-                                    subtitle = backupSubtitle,
-                                    badge = updateState is UpdateState.Available || updateState is UpdateState.Downloaded,
+                                    subtitle = if (backupProblem) "Weekly backup needs your attention" else backupSubtitle,
+                                    badge = backupProblem || updateState is UpdateState.Available || updateState is UpdateState.Downloaded,
                                     showDivider = false,
                                     onClick = { onSelectCategory(SettingsCategory.BACKUP) }
                                 )
@@ -720,7 +821,7 @@ fun SettingsScreen(
                         }
 
                         SettingsCategory.FEATURES -> {
-                            SettingsSection("Clock") {
+                            SettingsSection(SEC_CLOCK) {
                                 val formats = listOf(
                                     SettingsStore.CLOCK_FORMAT_SYSTEM to "System",
                                     SettingsStore.CLOCK_FORMAT_12H to "12h",
@@ -742,12 +843,12 @@ fun SettingsScreen(
                                 )
                                 SettingRow(
                                     title = "Clock style",
-                                    subtitle = "${clockStyle.label} — tap to preview & pick",
+                                    subtitle = "${clockStyle.label}. Tap to preview and pick",
                                     onClick = { showClockStylePicker = true }
                                 )
                             }
 
-                            SettingsSection("Status line") {
+                            SettingsSection(SEC_STATUS) {
                                 StatusPresetSettingRow(
                                     title = "Status icon theme",
                                     subtitle = statusIconTheme.label,
@@ -775,7 +876,9 @@ fun SettingsScreen(
                                             )
                                             StepsPresetIcon(
                                                 preset = statusIconTheme.steps,
-                                                tint = if (isMono) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+                                                // The real accent as on Home, also inside the white Glass colours
+                                                tint = if (isMono) MaterialTheme.colorScheme.onSurface
+                                                else (LocalAccentColorScheme.current ?: MaterialTheme.colorScheme).primary,
                                                 modifier = Modifier.size(if (isModernStatusPreset(statusIconTheme.steps.code)) 20.dp else 15.dp)
                                             )
                                         }
@@ -810,12 +913,10 @@ fun SettingsScreen(
                                     } else {
                                         "Requests Physical Activity permission to count daily steps"
                                     },
-                                    checked = showStepsInfo,
+                                    checked = showStepsInfo && activityGranted,
                                     onCheckedChange = { enabled ->
-                                        settings.setShowStepsInfo(enabled)
-                                        if (enabled && !activityGranted) {
-                                            onRequestActivityPermission()
-                                        }
+                                        if (enabled) onRequestActivityPermission { settings.setShowStepsInfo(true) }
+                                        else settings.setShowStepsInfo(false)
                                     }
                                 )
                                 if (showStepsInfo) {
@@ -851,7 +952,7 @@ fun SettingsScreen(
                                 )
                             }
 
-                            SettingsSection("Weather (Open-Meteo)") {
+                            SettingsSection(SEC_WEATHER) {
                                 SwitchSetting(
                                     title = "Show weather line",
                                     subtitle = "Updates every ${weatherInterval}m in background",
@@ -871,11 +972,17 @@ fun SettingsScreen(
                                     SwitchSetting(
                                         title = "Use device location",
                                         subtitle = "Optional coarse GPS for local weather",
-                                        checked = weatherUseGps,
+                                        checked = weatherUseGps && locationGranted,
                                         onCheckedChange = { enabled ->
-                                            settings.setWeatherUseGps(enabled)
-                                            if (enabled) onRequestLocationPermission()
-                                            scope.launch { weatherRepository.refreshNow() }
+                                            if (enabled) {
+                                                onRequestLocationPermission {
+                                                    settings.setWeatherUseGps(true)
+                                                    scope.launch { weatherRepository.refreshNow() }
+                                                }
+                                            } else {
+                                                settings.setWeatherUseGps(false)
+                                                scope.launch { weatherRepository.refreshNow() }
+                                            }
                                         }
                                     )
                                     SwitchSetting(
@@ -906,7 +1013,7 @@ fun SettingsScreen(
                                 }
                             }
 
-                            SettingsSection("Calendar & Music") {
+                            SettingsSection(SEC_CALENDAR) {
                                 SwitchSetting(
                                     title = "Next alarm",
                                     subtitle = "Shows your next alarm under the clock, beside the calendar event",
@@ -916,13 +1023,16 @@ fun SettingsScreen(
                                 SwitchSetting(
                                     title = "Next calendar event",
                                     subtitle = if (calendarGranted) "Shows upcoming event under clock" else "Requests calendar read permission",
-                                    checked = showCalendar,
+                                    checked = showCalendar && calendarGranted,
                                     onCheckedChange = { enabled ->
-                                        settings.setShowCalendarEvent(enabled)
-                                        if (enabled && !calendarRepository.hasPermission()) {
-                                            onRequestCalendarPermission()
+                                        if (enabled) {
+                                            onRequestCalendarPermission {
+                                                settings.setShowCalendarEvent(true)
+                                                scope.launch { calendarRepository.refresh(true) }
+                                            }
                                         } else {
-                                            scope.launch { calendarRepository.refresh(enabled) }
+                                            settings.setShowCalendarEvent(false)
+                                            scope.launch { calendarRepository.refresh(false) }
                                         }
                                     }
                                 )
@@ -931,11 +1041,14 @@ fun SettingsScreen(
                                     subtitle = if (calendarGranted) "\"Tomorrow: Christmas\" the day before a holiday" else "Requests calendar read permission",
                                     checked = holidayHeadsUp && calendarGranted,
                                     onCheckedChange = { enabled ->
-                                        settings.setHolidayHeadsUp(enabled)
-                                        if (enabled && !calendarRepository.hasPermission()) {
-                                            onRequestCalendarPermission()
+                                        if (enabled) {
+                                            onRequestCalendarPermission {
+                                                settings.setHolidayHeadsUp(true)
+                                                scope.launch { calendarRepository.refresh(settings.showCalendarEvent.value) }
+                                            }
                                         } else {
-                                            scope.launch { calendarRepository.refresh(showCalendar) }
+                                            settings.setHolidayHeadsUp(false)
+                                            scope.launch { calendarRepository.refresh(settings.showCalendarEvent.value) }
                                         }
                                     }
                                 )
@@ -966,7 +1079,7 @@ fun SettingsScreen(
                                 }
                             }
 
-                            SettingsSection("Home Widgets") {
+                            SettingsSection(SEC_WIDGETS) {
                                 SettingRow(
                                     title = "Add Android widget",
                                     subtitle = "Pin a system or app widget (long-press on Home to edit)",
@@ -1030,7 +1143,10 @@ fun SettingsScreen(
 
                         SettingsCategory.LOOK -> {
                             if (lookSubSection == LookSubSection.ALL || lookSubSection == LookSubSection.COLORS) {
-                                SettingsSection("Colors & Theme") {
+                                SettingsSection(SEC_STYLE) {
+                                    StyleTiles(glassOn = sheetGlass, onPick = settings::setSheetGlass)
+                                }
+                                SettingsSection(SEC_COLORS) {
                                     ChipRowSetting(
                                         title = "Theme",
                                         options = ThemeMode.entries,
@@ -1039,32 +1155,12 @@ fun SettingsScreen(
                                         onSelect = settings::setThemeMode
                                     )
                                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { settings.setDynamicColor(!dynamicColor) }
-                                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "Monet wallpaper tint",
-                                                    style = MaterialTheme.typography.bodyLarge
-                                                )
-                                                Spacer(Modifier.height(2.dp))
-                                                Text(
-                                                    text = "Off: use the color you pick below",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            Spacer(Modifier.width(12.dp))
-                                            Checkbox(
-                                                checked = dynamicColor,
-                                                onCheckedChange = settings::setDynamicColor
-                                            )
-                                        }
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+                                        SwitchSetting(
+                                            title = "Monet wallpaper tint",
+                                            subtitle = "Off: use the color you pick below",
+                                            checked = dynamicColor,
+                                            onCheckedChange = settings::setDynamicColor
+                                        )
                                     }
                                     ThemeColorPicker(
                                         seedColor = seedColor,
@@ -1079,8 +1175,9 @@ fun SettingsScreen(
                                             checked = exactAccentColors,
                                             onCheckedChange = settings::setExactAccentColors
                                         )
+                                    } else {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
                                     }
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
                                     SwitchSetting(
                                         title = "Pure black dark mode",
                                         subtitle = "AMOLED black surfaces in dark theme",
@@ -1093,21 +1190,8 @@ fun SettingsScreen(
                                         checked = monochromeMenus,
                                         onCheckedChange = settings::setMonochromeMenus
                                     )
-                                    ChipRowSetting(
-                                        title = "Sheet background",
-                                        options = listOf(false, true),
-                                        selected = sheetGlass,
-                                        labelOf = { if (it) "Glass" else "Solid" },
-                                        onSelect = settings::setSheetGlass
-                                    )
-                                    Text(
-                                        text = "Glass: status sheets, the clock sheet, the Home menu, the floating button sheet and the drawer search are frosted and white, with Home blurred behind",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
-                                    )
                                 }
-                                SettingsSection("Wallpaper & Display") {
+                                SettingsSection(SEC_WALLPAPER) {
                                     SwitchSetting(
                                         title = "Show system wallpaper",
                                         subtitle = "Transparent home over your wallpaper",
@@ -1143,7 +1227,7 @@ fun SettingsScreen(
                             }
 
                             if (lookSubSection == LookSubSection.ALL || lookSubSection == LookSubSection.TEXT_CLOCK) {
-                                SettingsSection("Text & Sizes") {
+                                SettingsSection(SEC_TEXT) {
                                     ChipRowSetting(
                                         title = "Font family",
                                         options = AppFontFamily.entries,
@@ -1171,7 +1255,7 @@ fun SettingsScreen(
                             }
 
                             if (lookSubSection == LookSubSection.ALL || lookSubSection == LookSubSection.ICONS) {
-                                SettingsSection("Icons, Packs & Folder Theme") {
+                                SettingsSection(SEC_ICONS) {
                                     val previewApps = remember(favoriteApps, allApps) {
                                         favoriteApps.ifEmpty { allApps }.take(3)
                                     }
@@ -1225,9 +1309,16 @@ fun SettingsScreen(
                                         checked = showDrawerIcons,
                                         onCheckedChange = settings::setShowDrawerIcons
                                     )
+                                    val iconPackLabel = remember(iconPackPackage) {
+                                        if (iconPackPackage.isBlank()) "System default icons"
+                                        else runCatching {
+                                            val pm = context.packageManager
+                                            pm.getApplicationLabel(pm.getApplicationInfo(iconPackPackage, 0)).toString()
+                                        }.getOrDefault("Icon pack no longer installed")
+                                    }
                                     SettingRow(
                                         title = "Icon pack",
-                                        subtitle = iconPackPackage.ifBlank { "System default icons" },
+                                        subtitle = iconPackLabel,
                                         onClick = { showIconPackDialog = true }
                                     )
                                     ChipRowSetting(
@@ -1257,7 +1348,7 @@ fun SettingsScreen(
                                             Text(
                                                 text = "$iconSizeDp dp",
                                                 style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.primary
+                                                color = accentInk()
                                             )
                                         }
                                         Slider(
@@ -1272,9 +1363,9 @@ fun SettingsScreen(
                             }
 
                             if (lookSubSection == LookSubSection.ALL || lookSubSection == LookSubSection.BUTTON) {
-                                SettingsSection("Home Floating Button") {
+                                SettingsSection(SEC_BUTTON) {
                                     ChipRowSetting(
-                                        title = "Button theme",
+                                        title = "Button style",
                                         options = HomeButtonStyle.entries,
                                         selected = homeButtonStyle,
                                         labelOf = { it.label },
@@ -1297,10 +1388,10 @@ fun SettingsScreen(
                         }
 
                         SettingsCategory.HOME_APPS -> {
-                            SettingsSection("Favorites") {
+                            SettingsSection(SEC_FAVORITES) {
                                 SettingRow(
                                     title = "Reorder or remove favorites",
-                                    subtitle = "${favoriteApps.size} apps · ${folders.size} folders",
+                                    subtitle = "${countOf(favoriteApps.size, "app")} · ${countOf(folders.size, "folder")}",
                                     onClick = { showReorderFavorites = true }
                                 )
                                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -1318,7 +1409,7 @@ fun SettingsScreen(
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
                             }
 
-                            SettingsSection("Home Folders") {
+                            SettingsSection(SEC_FOLDERS) {
                                 SettingRow(
                                     title = "Create folder",
                                     subtitle = "Group favorite apps & shortcuts with custom layout & pack icon",
@@ -1346,7 +1437,7 @@ fun SettingsScreen(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(text = folder.name, style = MaterialTheme.typography.bodyLarge)
                                             Text(
-                                                text = "${folder.appKeys.size} apps · $modeText — tap to edit",
+                                                text = "${countOf(folder.appKeys.size, "app")} · $modeText · tap to edit",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -1361,7 +1452,7 @@ fun SettingsScreen(
                                 }
                             }
 
-                            SettingsSection("App Drawer & Alphabet Wave") {
+                            SettingsSection(SEC_DRAWER) {
                                 SwitchSetting(
                                     title = "Alphabet wave on home screen",
                                     subtitle = "Scrub right edge on Home to jump into any letter",
@@ -1404,7 +1495,7 @@ fun SettingsScreen(
                                 )
                                 SettingRow(
                                     title = "Hide apps from app drawer",
-                                    subtitle = if (hiddenApps.isEmpty()) "None hidden — tap to choose apps" else "${hiddenApps.size} hidden from drawer & Home",
+                                    subtitle = if (hiddenApps.isEmpty()) "None hidden. Tap to choose apps" else "${hiddenApps.size} hidden from drawer & Home",
                                     onClick = {
                                         if (lockHiddenApps) {
                                             com.quicklauncher.app.core.DeviceAuth.authenticate(
@@ -1438,7 +1529,7 @@ fun SettingsScreen(
                         }
 
                         SettingsCategory.NOTIFICATIONS -> {
-                            SettingsSection("Notifications") {
+                            SettingsSection(SEC_NOTIFICATIONS) {
                                 if (!notifAccessGranted) {
                                     SettingRow(
                                         title = "Enable Notification Access",
@@ -1461,7 +1552,7 @@ fun SettingsScreen(
                                 if (showNotifPreview) {
                                     SettingRow(
                                         title = "Selected preview apps",
-                                        subtitle = if (notifPreviewApps.isEmpty()) "All favorite apps" else "${notifPreviewApps.size} selected",
+                                        subtitle = if (notifPreviewApps.isEmpty()) "All apps on Home" else "${notifPreviewApps.size} selected",
                                         onClick = { showNotifAppsDialog = true }
                                     )
                                 }
@@ -1471,7 +1562,7 @@ fun SettingsScreen(
 
                         SettingsCategory.GESTURES -> {
                             // 1. Gestures on empty Home space
-                            SettingsSection("Home screen gestures") {
+                            SettingsSection(SEC_HOME_GESTURES) {
                                 GestureTrigger.entries.filter { !it.isHomeButton }.forEach { trigger ->
                                     val binding = gestures[trigger] ?: GestureBinding(GestureActionType.NONE)
                                     SettingRow(
@@ -1482,7 +1573,7 @@ fun SettingsScreen(
                                 }
                             }
                             // 2. Gestures on the floating button
-                            SettingsSection("Floating button gestures") {
+                            SettingsSection(SEC_BUTTON_GESTURES) {
                                 GestureTrigger.entries.filter { it.isHomeButton }.forEach { trigger ->
                                     val binding = gestures[trigger] ?: GestureBinding(GestureActionType.NONE)
                                     SettingRow(
@@ -1494,7 +1585,11 @@ fun SettingsScreen(
                                 SettingRow(
                                     title = "Button icon & style",
                                     subtitle = "${homeButtonIcon.label} · ${homeButtonStyle.label}",
-                                    onClick = { onSelectCategory(SettingsCategory.LOOK) }
+                                    onClick = {
+                                        lookSubSection = LookSubSection.BUTTON
+                                        returnTo = SettingsCategory.GESTURES
+                                        onSelectCategory(SettingsCategory.LOOK)
+                                    }
                                 )
                                 SettingRow(
                                     title = "QR scanner",
@@ -1504,7 +1599,7 @@ fun SettingsScreen(
                                 )
                             }
                             // 3. How apps open and how Home comes back
-                            SettingsSection("App animations") {
+                            SettingsSection(SEC_ANIMATIONS) {
                                 ChipRowSetting(
                                     title = "Opening an app",
                                     options = OpenAnimation.entries,
@@ -1529,7 +1624,7 @@ fun SettingsScreen(
                         }
 
                         SettingsCategory.PERMISSIONS -> {
-                            SettingsSection("Access & Services") {
+                            SettingsSection(SEC_ACCESS) {
                                 PermissionRow(
                                     title = "Default home app",
                                     description = "Makes Vega Launcher open whenever you press the Home button.",
@@ -1551,27 +1646,40 @@ fun SettingsScreen(
                                 PermissionRow(
                                     title = "Location (optional weather)",
                                     description = "Coarse location for automatic local weather. You can also search your city manually.",
-                                    granted = false,
-                                    statusOverride = if (weatherUseGps) "Enabled" else "Optional",
-                                    onClick = onRequestLocationPermission
+                                    granted = locationGranted,
+                                    statusOverride = if (locationGranted) null else "Optional",
+                                    onClick = {
+                                        if (locationGranted) onOpenAppSettings()
+                                        else onRequestLocationPermission {
+                                            settings.setWeatherUseGps(true)
+                                            scope.launch { weatherRepository.refreshNow() }
+                                        }
+                                    }
                                 )
                                 PermissionRow(
                                     title = "Calendar (optional next event)",
                                     description = "Reads your upcoming event title and time to show under the clock.",
                                     granted = calendarGranted,
-                                    onClick = onRequestCalendarPermission
+                                    onClick = {
+                                        if (calendarGranted) onOpenAppSettings()
+                                        else onRequestCalendarPermission {
+                                            scope.launch { calendarRepository.refresh(settings.showCalendarEvent.value) }
+                                        }
+                                    }
                                 )
                                 PermissionRow(
                                     title = "Physical activity (daily steps)",
                                     description = "On-device step counter shown compactly under the clock.",
                                     granted = activityGranted,
-                                    onClick = onRequestActivityPermission
+                                    onClick = {
+                                        if (activityGranted) onOpenAppSettings() else onRequestActivityPermission {}
+                                    }
                                 )
                             }
                         }
 
                         SettingsCategory.BACKUP -> {
-                            SettingsSection("App") {
+                            SettingsSection(SEC_APP) {
                                 val updateSubtitle = when (val u = updateState) {
                                     is UpdateState.Idle -> "Tap to check GitHub Releases for a newer version"
                                     is UpdateState.Checking -> "Checking for updates…"
@@ -1642,7 +1750,7 @@ fun SettingsScreen(
                                     }
                                 )
                             }
-                            SettingsSection("Backup & restore") {
+                            SettingsSection(SEC_BACKUP) {
                                 SettingRow(
                                     title = "Export settings backup (JSON)",
                                     subtitle = "Saves favorites, hidden apps, custom names, gestures & look",
@@ -1663,6 +1771,8 @@ fun SettingsScreen(
                                     title = "Weekly backup",
                                     subtitle = if (backupFolder == null) {
                                         "Off. Tap to choose a folder; Vega saves a copy there every week"
+                                    } else if (autoBackupError != null) {
+                                        autoBackupError + if (autoBackupError == com.quicklauncher.app.core.AutoBackup.LOST_ACCESS) "" else ". Tap to choose the folder again"
                                     } else {
                                         "Every week to $backupFolder" + if (lastAutoBackupMs > 0) {
                                             " · last " + java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault()).format(java.util.Date(lastAutoBackupMs))
@@ -1759,9 +1869,9 @@ fun SettingsScreen(
                         if (release != null) {
                             val sizeMb = if (release.apkSizeBytes > 0) " · ${mb(release.apkSizeBytes)} MB" else ""
                             Text(
-                                text = "v${BuildConfig.VERSION_NAME} → v${release.version}$sizeMb",
+                                text = "v${BuildConfig.VERSION_NAME} to v${release.version}$sizeMb",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
+                                color = accentInk()
                             )
                         }
                     }
@@ -1865,7 +1975,7 @@ fun SettingsScreen(
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = accentInk(),
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
@@ -1966,7 +2076,7 @@ fun SettingsScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Folder,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = accentInk(),
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(Modifier.width(8.dp))
@@ -2006,11 +2116,13 @@ fun SettingsScreen(
     // Searchable Hide / Unhide Apps from App Drawer dialog
     if (showHiddenAppsDialog) {
         var hideSearch by remember { mutableStateOf("") }
-        val sortedApps = remember(allApps, hiddenApps, hideSearch) {
+        // Hidden apps first, sorted once when the list opens: ticking an app must not move its row
+        val hiddenAtOpen = remember { hiddenApps }
+        val sortedApps = remember(allApps, hideSearch) {
             val base = if (hideSearch.isBlank()) allApps else allApps.filter {
                 it.displayLabel.contains(hideSearch, ignoreCase = true)
             }
-            base.sortedByDescending { hiddenApps.contains(it.componentKey) }
+            base.sortedByDescending { hiddenAtOpen.contains(it.componentKey) }
         }
         AlertDialog(
             onDismissRequest = { showHiddenAppsDialog = false },
@@ -2026,6 +2138,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(8.dp))
+                    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
                     LazyColumn(modifier = Modifier.heightIn(max = 310.dp)) {
                         items(sortedApps, key = { it.componentKey }) { app ->
                             val isHidden = hiddenApps.contains(app.componentKey)
@@ -2034,13 +2147,9 @@ fun SettingsScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { settings.setAppHidden(app.componentKey, !isHidden) }
-                                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                                    .padding(vertical = 9.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Checkbox(
-                                    checked = isHidden,
-                                    onCheckedChange = { nowHidden -> settings.setAppHidden(app.componentKey, nowHidden) }
-                                )
                                 LazyAppIcon(
                                     app = app,
                                     iconLoader = iconLoader,
@@ -2058,8 +2167,13 @@ fun SettingsScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                Checkbox(
+                                    checked = isHidden,
+                                    onCheckedChange = { nowHidden -> settings.setAppHidden(app.componentKey, nowHidden) }
+                                )
                             }
                         }
+                    }
                     }
                 }
             },
@@ -2094,11 +2208,11 @@ fun SettingsScreen(
                             Text(
                                 text = opt.label,
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                color = if (isSel) accentInk() else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
                             if (isSel) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = accentInk())
                             }
                         }
                     }
@@ -2130,7 +2244,7 @@ fun SettingsScreen(
 
     // Icon pack picker
     if (showIconPackDialog) {
-        var packs by remember { mutableStateOf<List<IconPackInfo>>(emptyList()) }
+        var packs by remember { mutableStateOf<List<IconPackInfo>?>(null) }
         LaunchedEffect(Unit) {
             packs = withContext(Dispatchers.IO) { iconLoader.detectIconPacks() }
         }
@@ -2153,11 +2267,21 @@ fun SettingsScreen(
                         ) {
                             Text("System icons", modifier = Modifier.weight(1f))
                             if (iconPackPackage.isBlank()) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = accentInk())
                             }
                         }
                     }
-                    items(packs, key = { it.packageName }) { pack ->
+                    if (packs?.isEmpty() == true) {
+                        item {
+                            Text(
+                                text = "No icon packs found on this phone. Install one from the Play Store (any pack for Nova or Lawnchair works) and it shows up here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                    }
+                    items(packs.orEmpty(), key = { it.packageName }) { pack ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2171,7 +2295,7 @@ fun SettingsScreen(
                         ) {
                             Text(pack.label, modifier = Modifier.weight(1f))
                             if (iconPackPackage == pack.packageName) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = accentInk())
                             }
                         }
                     }
@@ -2188,6 +2312,7 @@ fun SettingsScreen(
         var cityQuery by remember { mutableStateOf(weatherCity) }
         var results by remember { mutableStateOf<List<CityResult>>(emptyList()) }
         var searching by remember { mutableStateOf(false) }
+        var notFoundFor by remember { mutableStateOf<String?>(null) }
 
         AlertDialog(
             onDismissRequest = { showCitySearchDialog = false },
@@ -2208,7 +2333,9 @@ fun SettingsScreen(
                             onClick = {
                                 searching = true
                                 scope.launch {
-                                    results = weatherRepository.searchCities(cityQuery)
+                                    val asked = cityQuery.trim()
+                                    results = weatherRepository.searchCities(asked)
+                                    notFoundFor = if (results.isEmpty()) asked else null
                                     searching = false
                                 }
                             }
@@ -2217,6 +2344,13 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
+                    notFoundFor?.let { asked ->
+                        Text(
+                            text = "Nothing found for \"$asked\". Check the spelling or your connection, or try a bigger town nearby.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
                         items(results) { city ->
                             Text(
@@ -2245,9 +2379,12 @@ fun SettingsScreen(
     // Notification preview app selector
     if (showNotifAppsDialog) {
         var filterText by remember { mutableStateOf("") }
-        val filtered = remember(allApps, filterText) {
-            if (filterText.isBlank()) allApps
+        // A preview sits under its app's row, so only apps on Home can show one
+        val homeKeys = remember(favoriteApps) { favoriteApps.map { it.componentKey }.toSet() }
+        val (onHome, notOnHome) = remember(allApps, filterText, homeKeys) {
+            val base = if (filterText.isBlank()) allApps
             else allApps.filter { it.displayLabel.contains(filterText, ignoreCase = true) }
+            base.partition { it.componentKey in homeKeys }
         }
         AlertDialog(
             onDismissRequest = { showNotifAppsDialog = false },
@@ -2255,7 +2392,7 @@ fun SettingsScreen(
                 Column {
                     Text("Preview notifications", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        text = if (notifPreviewApps.isEmpty()) "Pick the apps whose messages show on Home"
+                        text = if (notifPreviewApps.isEmpty()) "None picked: all apps on Home show previews"
                         else "${notifPreviewApps.size} selected",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2310,7 +2447,8 @@ fun SettingsScreen(
                     // Icon, name and a small checkbox on the right: about 44 dp a row
                     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
                         LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
-                            items(filtered, key = { it.componentKey }) { app ->
+                            if (onHome.isNotEmpty()) item(key = "hdr_home") { PickerHeader("On Home") }
+                            items(onHome, key = { it.componentKey }) { app ->
                                 val checked = notifPreviewApps.contains(app.packageName)
                                 Row(
                                     modifier = Modifier
@@ -2340,6 +2478,50 @@ fun SettingsScreen(
                                     Checkbox(
                                         checked = checked,
                                         onCheckedChange = { settings.toggleNotificationPreviewApp(app.packageName) }
+                                    )
+                                }
+                            }
+                            if (notOnHome.isNotEmpty()) {
+                                item(key = "hdr_other") { PickerHeader("Only apps on Home can show previews") }
+                            }
+                            items(notOnHome, key = { it.componentKey }) { app ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    LazyAppIcon(
+                                        app = app,
+                                        iconLoader = iconLoader,
+                                        packPackage = iconPackPackage,
+                                        size = 26.dp,
+                                        monochromeTint = monochromeAppIcons,
+                                        iconThemeStyle = iconThemeStyle,
+                                        iconShape = iconShape
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = app.displayLabel,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "Add to Home",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = accentInk(),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                settings.toggleFavorite(app.componentKey)
+                                                if (notifPreviewApps.isNotEmpty() && !notifPreviewApps.contains(app.packageName)) {
+                                                    settings.toggleNotificationPreviewApp(app.packageName)
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
                                     )
                                 }
                             }
@@ -2379,6 +2561,105 @@ fun SettingsScreen(
     }
 }
 
+/** Small heading inside an app picker list. */
+@Composable
+private fun PickerHeader(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp, bottom = 4.dp)
+    )
+}
+
+/** Solid or Glass, each shown as a small drawing of a sheet over a wallpaper. */
+@Composable
+private fun StyleTiles(glassOn: Boolean, onPick: (Boolean) -> Unit) {
+    val solidPanel = solidColorScheme().surfaceContainerHigh
+    val solidInk = solidColorScheme().onSurface
+    val accent = (LocalAccentColorScheme.current ?: MaterialTheme.colorScheme).primary
+    Column(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            listOf(false, true).forEach { isGlass ->
+                val on = isGlass == glassOn
+                val name = if (isGlass) "Glass" else "Solid"
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { onPick(isGlass) }
+                        .semantics { selected = on }
+                ) {
+                    val panelShape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+                    Box(
+                        contentAlignment = Alignment.BottomCenter,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(92.dp)
+                            .border(
+                                width = if (on) 2.dp else 1.dp,
+                                color = if (on) accentInk() else MaterialTheme.colorScheme.outlineVariant,
+                                shape = RoundedCornerShape(18.dp)
+                            )
+                            .padding(4.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Brush.linearGradient(listOf(Color(0xFF3B5B8C), Color(0xFF7A4E86), Color(0xFFB8705A))))
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp)
+                                .height(58.dp)
+                                .clip(panelShape)
+                                .background(if (isGlass) Color(0xFF101016).copy(alpha = 0.50f) else solidPanel)
+                                .then(if (isGlass) Modifier.border(1.dp, Color.White.copy(alpha = 0.28f), panelShape) else Modifier)
+                                .padding(10.dp)
+                        ) {
+                            val ink = if (isGlass) Glass.Ink else solidInk
+                            repeat(2) { i ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        Modifier
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isGlass) ink.copy(alpha = 0.85f) else accent)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        Modifier
+                                            .width(if (i == 0) 56.dp else 40.dp)
+                                            .height(5.dp)
+                                            .clip(CircleShape)
+                                            .background(ink.copy(alpha = 0.55f))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = name,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+            }
+        }
+        Text(
+            text = if (glassOn) "Frosted sheets, menus and Settings in soft white, with Home blurred behind"
+            else "Plain sheets and menus in your theme color",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+        Spacer(Modifier.height(1.dp))
+    }
+}
+
 @Composable
 private fun CategoryMenuRow(
     icon: ImageVector,
@@ -2398,7 +2679,7 @@ private fun CategoryMenuRow(
         val glass = rememberSheetGlass()
         Surface(
             shape = CircleShape,
-            color = if (glass) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+            color = if (glass) Color.White.copy(alpha = 0.08f) else accentTint(),
             border = if (glass) androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)) else null,
             modifier = Modifier.size(38.dp)
         ) {
@@ -2406,7 +2687,7 @@ private fun CategoryMenuRow(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = onAccentTint(),
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -2515,11 +2796,15 @@ private fun SettingsSection(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val glass = rememberSheetGlass()
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { if (SettingsJump.section == title) SettingsJump.y = it.positionInParent().y.roundToInt() }
+    ) {
         Text(
             text = title,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = if (glass) Color.White.copy(alpha = 0.64f) else MaterialTheme.colorScheme.primary,
+            color = if (glass) Color.White.copy(alpha = 0.64f) else accentInk(),
             modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 8.dp)
         )
         Surface(
@@ -2638,7 +2923,7 @@ private fun SizeSliderSetting(
             Text(
                 text = "${(value * 100).roundToInt()}%",
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
+                color = accentInk()
             )
         }
         Slider(
@@ -2709,12 +2994,14 @@ internal fun FormattedChangelogNotes(
             val trimmed = raw.trimStart()
             when {
                 trimmed.startsWith("### ") || trimmed.startsWith("## ") -> {
-                    val heading = trimmed.removePrefix("### ").removePrefix("## ").replace("**", "").trim()
+                    val heading = trimmed.removePrefix("### ").removePrefix("## ").replace("**", "")
+                        // Older notes start their headings with an emoji: show the words only
+                        .dropWhile { !it.isLetterOrDigit() }.trim()
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = heading,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary
+                        color = accentInk()
                     )
                 }
                 trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
@@ -2738,7 +3025,7 @@ internal fun FormattedChangelogNotes(
                         Text(
                             text = "•",
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary,
+                            color = accentInk(),
                             modifier = Modifier.padding(end = 6.dp)
                         )
                         Text(
@@ -2836,7 +3123,7 @@ internal fun ClockStylePickerDialog(
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                         ),
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (selected) accentInk() else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -3040,7 +3327,7 @@ internal fun <T> StatusIconPresetPickerDialog(
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                         ),
                                         color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
+                                            accentInk()
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },

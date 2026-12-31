@@ -21,7 +21,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -137,7 +136,8 @@ fun ColorPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onPick(argb); onDismiss() }) { Text("Use color") }
+            // A half-typed code would quietly use the last valid colour instead
+            TextButton(enabled = !hexError, onClick = { onPick(argb); onDismiss() }) { Text("Use color") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }

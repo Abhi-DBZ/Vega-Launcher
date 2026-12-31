@@ -229,7 +229,10 @@ fun AppDrawerScreen(
             val page = settingsHits.firstOrNull()
             val contact = contactHits.firstOrNull()
             when {
-                vega != null -> onOpenVegaSettings(vega.category)
+                vega != null -> {
+                    SettingsJump.to(vega.section)
+                    onOpenVegaSettings(vega.category)
+                }
                 page != null -> SettingsSearch.open(context, page)
                 contact != null -> ContactSearch.open(context, contact)
                 else -> onWebSearch(q)
@@ -398,7 +401,7 @@ fun AppDrawerScreen(
                                 Icon(
                                     imageVector = if (showIcons) Icons.Rounded.Apps else Icons.Rounded.TextFields,
                                     contentDescription = "Toggle icons",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = accentInk(),
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -546,9 +549,9 @@ fun AppDrawerScreen(
                                     fontWeight = if (isActiveHeader) FontWeight.Bold else FontWeight.SemiBold
                                 ),
                                 color = if (isActiveHeader) {
-                                    MaterialTheme.colorScheme.primary
+                                    accentInk()
                                 } else {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                    accentInk().copy(alpha = 0.85f)
                                 },
                                 modifier = Modifier
                                     .padding(
@@ -594,6 +597,7 @@ fun AppDrawerScreen(
                                 fontSizeSp = 17f * drawerFontScale,
                                 onClick = {
                                     keyboard?.hide()
+                                    SettingsJump.to(hit.section)
                                     onOpenVegaSettings(hit.category)
                                     query = ""
                                 }
@@ -671,7 +675,7 @@ fun AppDrawerScreen(
                                         fontSize = 22.sp,
                                         fontWeight = FontWeight.Bold
                                     ),
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = accentInk(),
                                     modifier = Modifier.padding(start = 6.dp, bottom = 10.dp)
                                 )
                             }
@@ -940,7 +944,7 @@ private fun SearchSectionHeader(title: String) {
     Text(
         text = title,
         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-        color = MaterialTheme.colorScheme.primary,
+        color = accentInk(),
         modifier = Modifier.padding(start = 6.dp, top = 16.dp, bottom = 4.dp)
     )
 }

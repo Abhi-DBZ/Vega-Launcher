@@ -143,7 +143,7 @@ internal fun <T> OptionDropdownRow(
             Text(
                 text = labelOf(selected),
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.primary,
+                color = accentInk(),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
@@ -153,7 +153,7 @@ internal fun <T> OptionDropdownRow(
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = accentInk(),
                 modifier = Modifier.size(22.dp)
             )
         }
@@ -194,12 +194,12 @@ internal fun <T> OptionDropdownMenu(
                 text = {
                     Text(
                         text = labelOf(option),
-                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        color = if (isSel) accentInk() else MaterialTheme.colorScheme.onSurface,
                         fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal
                     )
                 },
                 trailingIcon = if (isSel) {
-                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = accentInk()) }
                 } else null,
                 onClick = { onPick(option) }
             )

@@ -133,7 +133,10 @@ class AppUpdater(private val context: Context) {
         val now = System.currentTimeMillis()
         val last = updaterPrefs.getLong("last_auto_check", 0L)
         if (now - last in 0 until DAILY_CHECK_MS) return
-        updaterPrefs.edit().putLong("last_auto_check", now).apply()
+        // Only a check that got an answer counts for the day; after a failed one, wait 30 minutes
+        val tried = updaterPrefs.getLong("last_auto_try", 0L)
+        if (now - tried in 0 until 30L * 60 * 1000) return
+        updaterPrefs.edit().putLong("last_auto_try", now).apply()
         checkForUpdate(silent = true)
     }
 
@@ -149,6 +152,7 @@ class AppUpdater(private val context: Context) {
             val result = runCatching { fetchLatestRelease() }
             _state.value = result.fold(
                 onSuccess = { release ->
+                    updaterPrefs.edit().putLong("last_auto_check", System.currentTimeMillis()).apply()
                     when {
                         release == null || !isNewer(release.version, BuildConfig.VERSION_NAME) -> UpdateState.UpToDate
                         else -> completeApk(release)?.let { UpdateState.Downloaded(release, it.length()) }

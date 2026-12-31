@@ -363,6 +363,16 @@ class SettingsStore(context: Context) {
         prefs.edit().putLong(KEY_LAST_AUTO_BACKUP, ms).apply()
     }
 
+    private val _autoBackupError = MutableStateFlow(prefs.getString(KEY_AUTO_BACKUP_ERROR, null))
+    /** What went wrong with the last weekly backup; null when it worked. */
+    val autoBackupError: StateFlow<String?> = _autoBackupError
+    fun setAutoBackupError(message: String?) {
+        _autoBackupError.value = message
+        prefs.edit().apply {
+            if (message == null) remove(KEY_AUTO_BACKUP_ERROR) else putString(KEY_AUTO_BACKUP_ERROR, message)
+        }.apply()
+    }
+
     fun setPureBlack(enabled: Boolean) {
         _pureBlack.value = enabled
         prefs.edit().putBoolean(KEY_PURE_BLACK, enabled).apply()
@@ -878,7 +888,15 @@ class SettingsStore(context: Context) {
         val wentDown = prev != null && delta < 0
         val jumped = prev != null && delta > walkableSince(prev.lastMs, nowMs)
         val sameDay = prev != null && prev.date == dateKey
-        if (prev != null && !sameDay) recordStepDay(prev.date, prev.steps)
+        // First reading of a new day: the steps since the last reading belong partly to the days
+        // before and partly to today
+        val shared = if (prev != null && !sameDay && !wentDown && !jumped) {
+            shareStepsByDay(delta, prev.lastMs, nowMs)
+        } else emptyMap()
+        if (prev != null && !sameDay) {
+            recordStepDay(prev.date, prev.steps + (shared[prev.date] ?: 0))
+            shared.forEach { (day, n) -> if (day != prev.date && day != dateKey) recordStepDay(day, n) }
+        }
         val carry = if (prev != null && sameDay) prev.steps else 0
         val next = when {
             prev == null -> StepState(dateKey, sensorTotal, 0, sensorTotal, bootCount, nowMs)
@@ -889,7 +907,7 @@ class SettingsStore(context: Context) {
             )
             // Impossible jump: ignore it, keep what was counted
             jumped -> StepState(dateKey, sensorTotal, carry, sensorTotal, bootCount, nowMs)
-            !sameDay -> StepState(dateKey, sensorTotal, 0, sensorTotal, bootCount, nowMs)
+            !sameDay -> StepState(dateKey, sensorTotal, shared[dateKey] ?: 0, sensorTotal, bootCount, nowMs)
             else -> prev.copy(
                 baseline = minOf(prev.baseline, sensorTotal),
                 lastTotal = sensorTotal,
@@ -1160,6 +1178,17 @@ class SettingsStore(context: Context) {
         }
     }
 
+    /** Puts a deleted folder back, at its old place on Home ([homeIndex] < 0 = it wasn't there). */
+    fun restoreFolder(folder: HomeFolder, folderIndex: Int, homeIndex: Int) {
+        if (_folders.value.any { it.id == folder.id }) return
+        val next = _folders.value.toMutableList().apply { add(folderIndex.coerceIn(0, size), folder) }
+        _folders.value = next
+        writeFolders(next)
+        if (homeIndex >= 0 && folder.favoriteToken !in _favorites.value) {
+            setFavorites(_favorites.value.toMutableList().apply { add(homeIndex.coerceIn(0, size), folder.favoriteToken) })
+        }
+    }
+
     fun setOnboardingDone(done: Boolean) {
         _onboardingDone.value = done
         prefs.edit().putBoolean(KEY_ONBOARDING_DONE, done).apply()
@@ -1210,24 +1239,79 @@ class SettingsStore(context: Context) {
         writeGestures(next)
     }
 
-    fun removeAppReferences(packageName: String) {
+    /**
+     * Clears an uninstalled app from Home, folders and custom icons. [profileSerial] is null for
+     * the phone's own apps and the profile's number for a work or cloned copy, whose keys end in
+     * "#number": removing one copy leaves the other alone.
+     */
+    fun removeAppReferences(packageName: String, profileSerial: Long? = null) {
         val prefix = "$packageName/"
-        val nextFavs = _favorites.value.filterNot { it.startsWith(prefix) }
+        fun gone(key: String) = key.startsWith(prefix) &&
+            (if (profileSerial == null) !key.contains('#') else key.endsWith("#$profileSerial"))
+        val nextFavs = _favorites.value.filterNot { gone(it) }
         if (nextFavs.size != _favorites.value.size) setFavorites(nextFavs)
-        val nextIcons = _customAppIcons.value.filterKeys { !it.startsWith(prefix) }
+        val nextIcons = _customAppIcons.value.filterKeys { !gone(it) }
         if (nextIcons.size != _customAppIcons.value.size) {
             _customAppIcons.value = nextIcons
             writeStringMap(KEY_CUSTOM_APP_ICONS, nextIcons)
         }
         val nextFolders = _folders.value.map { folder ->
             folder.copy(
-                appKeys = folder.appKeys.filterNot { it.startsWith(prefix) },
-                shortcuts = folder.shortcuts.filterNot { it.packageName == packageName }
+                appKeys = folder.appKeys.filterNot { gone(it) },
+                shortcuts = folder.shortcuts.filterNot {
+                    it.packageName == packageName && it.userSerialNumber == (profileSerial ?: 0L)
+                }
             )
         }
         if (nextFolders != _folders.value) {
             _folders.value = nextFolders
             writeFolders(nextFolders)
+        }
+    }
+
+    /** Every app key saved anywhere: Home, folders, hidden, renamed, custom icons and gestures. */
+    fun savedAppKeys(): Set<String> = buildSet {
+        addAll(_favorites.value.filterNot { it.startsWith(HomeFolder.FOLDER_PREFIX) })
+        addAll(_hiddenApps.value)
+        addAll(_renamedApps.value.keys)
+        addAll(_customAppIcons.value.keys)
+        _folders.value.forEach { addAll(it.appKeys) }
+        _gestures.value.values.forEach { b ->
+            if (b.action == GestureActionType.LAUNCH_APP) b.appKey?.let { add(it) }
+        }
+    }
+
+    /** An app changed its launcher entry (a new icon choice, or an update): carry everything over. */
+    fun replaceAppKey(oldKey: String, newKey: String) {
+        if (_favorites.value.contains(oldKey)) {
+            setFavorites(_favorites.value.map { if (it == oldKey) newKey else it })
+        }
+        if (_hiddenApps.value.contains(oldKey)) {
+            val next = _hiddenApps.value - oldKey + newKey
+            _hiddenApps.value = next
+            writeStringSet(KEY_HIDDEN_APPS, next)
+        }
+        _renamedApps.value[oldKey]?.let { name ->
+            val next = _renamedApps.value - oldKey + (newKey to name)
+            _renamedApps.value = next
+            writeStringMap(KEY_RENAMED_APPS, next)
+        }
+        _customAppIcons.value[oldKey]?.let { icon ->
+            val next = _customAppIcons.value - oldKey + (newKey to icon)
+            _customAppIcons.value = next
+            writeStringMap(KEY_CUSTOM_APP_ICONS, next)
+        }
+        if (_folders.value.any { oldKey in it.appKeys }) {
+            val next = _folders.value.map { f ->
+                f.copy(appKeys = f.appKeys.map { if (it == oldKey) newKey else it }.distinct())
+            }
+            _folders.value = next
+            writeFolders(next)
+        }
+        if (_gestures.value.values.any { it.appKey == oldKey }) {
+            val next = _gestures.value.mapValues { (_, b) -> if (b.appKey == oldKey) b.copy(appKey = newKey) else b }
+            _gestures.value = next
+            writeGestures(next)
         }
     }
 
@@ -1300,7 +1384,22 @@ class SettingsStore(context: Context) {
         widgetPosition = _widgetPosition.value,
         replaceClockWithWidget = _replaceClockWithWidget.value,
         widgetFillScreen = _widgetFillScreen.value,
-        gestures = _gestures.value
+        gestures = _gestures.value,
+        extras = SettingsExtras(
+            sheetGlass = _sheetGlass.value,
+            monochromeMenus = _monochromeMenus.value,
+            hideStatusBar = _hideStatusBar.value,
+            showHomeAlphabetWave = _showHomeAlphabetWave.value,
+            stackWidgets = _stackWidgets.value,
+            rainAlert = _rainAlert.value,
+            holidayHeadsUp = _holidayHeadsUp.value,
+            stepGoal = _stepGoal.value,
+            stepGoalRing = _stepGoalRing.value,
+            lockHiddenApps = _lockHiddenApps.value,
+            chargeLimit = _chargeLimit.value,
+            chargeHeatWarning = _chargeHeatWarning.value,
+            autoUpdateCheck = _autoUpdateCheck.value
+        )
     )
 
     fun importFromJson(jsonText: String): Boolean {
@@ -1379,6 +1478,21 @@ class SettingsStore(context: Context) {
         setWidgetFillScreen(parsed.widgetFillScreen)
         _gestures.value = parsed.gestures
         writeGestures(parsed.gestures)
+        // Older backups don't have these: keep what the phone has now
+        val x = parsed.extras
+        x.sheetGlass?.let { setSheetGlass(it) }
+        x.monochromeMenus?.let { setMonochromeMenus(it) }
+        x.hideStatusBar?.let { setHideStatusBar(it) }
+        x.showHomeAlphabetWave?.let { setShowHomeAlphabetWave(it) }
+        x.stackWidgets?.let { setStackWidgets(it) }
+        x.rainAlert?.let { setRainAlert(it) }
+        x.holidayHeadsUp?.let { setHolidayHeadsUp(it) }
+        x.stepGoal?.let { setStepGoal(it) }
+        x.stepGoalRing?.let { setStepGoalRing(it) }
+        x.lockHiddenApps?.let { setLockHiddenApps(it) }
+        x.chargeLimit?.let { setChargeLimit(it) }
+        x.chargeHeatWarning?.let { setChargeHeatWarning(it) }
+        x.autoUpdateCheck?.let { setAutoUpdateCheck(it) }
         return true
     }
 
@@ -1508,6 +1622,7 @@ class SettingsStore(context: Context) {
         private const val KEY_CHARGE_HEAT_WARNING = "charge_heat_warning"
         private const val KEY_AUTO_BACKUP_URI = "auto_backup_uri"
         private const val KEY_LAST_AUTO_BACKUP = "last_auto_backup"
+        private const val KEY_AUTO_BACKUP_ERROR = "auto_backup_error"
         private const val KEY_STEP_HOURS = "step_hours"
         private const val KEY_SHOW_WALLPAPER = "show_wallpaper"
         private const val KEY_SCRIM_ALPHA = "scrim_alpha"
@@ -1679,6 +1794,23 @@ private fun parseFoldersJsonArray(arr: JSONArray): List<HomeFolder> =
         )
     }
 
+/** Settings added to the backup file later on; null = not in the file. */
+data class SettingsExtras(
+    val sheetGlass: Boolean? = null,
+    val monochromeMenus: Boolean? = null,
+    val hideStatusBar: Boolean? = null,
+    val showHomeAlphabetWave: Boolean? = null,
+    val stackWidgets: Boolean? = null,
+    val rainAlert: Boolean? = null,
+    val holidayHeadsUp: Boolean? = null,
+    val stepGoal: Int? = null,
+    val stepGoalRing: Boolean? = null,
+    val lockHiddenApps: Boolean? = null,
+    val chargeLimit: Int? = null,
+    val chargeHeatWarning: Boolean? = null,
+    val autoUpdateCheck: Boolean? = null
+)
+
 data class SettingsSnapshot(
     val themeMode: ThemeMode,
     val dynamicColor: Boolean,
@@ -1748,7 +1880,8 @@ data class SettingsSnapshot(
     val widgetPosition: WidgetPosition,
     val replaceClockWithWidget: Boolean = false,
     val widgetFillScreen: Boolean = false,
-    val gestures: Map<GestureTrigger, GestureBinding>
+    val gestures: Map<GestureTrigger, GestureBinding>,
+    val extras: SettingsExtras = SettingsExtras()
 )
 
 fun exportSettingsToJson(
@@ -1820,10 +1953,25 @@ fun exportSettingsToJson(
     widgetPosition: WidgetPosition,
     replaceClockWithWidget: Boolean = false,
     widgetFillScreen: Boolean = false,
-    gestures: Map<GestureTrigger, GestureBinding>
+    gestures: Map<GestureTrigger, GestureBinding>,
+    extras: SettingsExtras = SettingsExtras()
 ): String {
     val root = JSONObject()
-    root.put("backupVersion", 7)
+    root.put("backupVersion", 8)
+    // JSONObject.put drops a null value, so a missing one simply isn't written
+    root.put("sheetGlass", extras.sheetGlass)
+    root.put("monochromeMenus", extras.monochromeMenus)
+    root.put("hideStatusBar", extras.hideStatusBar)
+    root.put("showHomeAlphabetWave", extras.showHomeAlphabetWave)
+    root.put("stackWidgets", extras.stackWidgets)
+    root.put("rainAlert", extras.rainAlert)
+    root.put("holidayHeadsUp", extras.holidayHeadsUp)
+    root.put("stepGoal", extras.stepGoal)
+    root.put("stepGoalRing", extras.stepGoalRing)
+    root.put("lockHiddenApps", extras.lockHiddenApps)
+    root.put("chargeLimit", extras.chargeLimit)
+    root.put("chargeHeatWarning", extras.chargeHeatWarning)
+    root.put("autoUpdateCheck", extras.autoUpdateCheck)
     root.put("themeMode", themeMode.code)
     root.put("dynamicColor", dynamicColor)
     root.put("seedColor", seedColor)
@@ -1902,6 +2050,37 @@ fun exportSettingsToJson(
     }
     root.put("gestures", gesturesObj)
     return root.toString(2)
+}
+
+private fun JSONObject.boolOrNull(key: String): Boolean? = if (has(key)) optBoolean(key) else null
+private fun JSONObject.intOrNull(key: String): Int? = if (has(key)) optInt(key) else null
+
+/**
+ * Shares [steps] taken between two readings over the days in between, by how much of the time fell
+ * on each day ("yyyy-MM-dd" → steps). Empty when the first reading's time isn't known.
+ */
+internal fun shareStepsByDay(
+    steps: Int,
+    fromMs: Long,
+    toMs: Long,
+    zone: java.time.ZoneId = java.time.ZoneId.systemDefault()
+): Map<String, Int> {
+    if (steps <= 0 || fromMs <= 0L || fromMs >= toMs) return emptyMap()
+    val span = (toMs - fromMs).toDouble()
+    val last = java.time.Instant.ofEpochMilli(toMs).atZone(zone).toLocalDate()
+    var day = java.time.Instant.ofEpochMilli(fromMs).atZone(zone).toLocalDate()
+    val out = LinkedHashMap<String, Int>()
+    var given = 0
+    while (day < last) {
+        val start = maxOf(fromMs, day.atStartOfDay(zone).toInstant().toEpochMilli())
+        val end = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val part = (steps * ((end - start) / span)).toInt()
+        out[day.toString()] = part
+        given += part
+        day = day.plusDays(1)
+    }
+    out[last.toString()] = steps - given
+    return out
 }
 
 fun parseSettingsFromJson(jsonText: String): SettingsSnapshot? = runCatching {
@@ -2035,6 +2214,21 @@ fun parseSettingsFromJson(jsonText: String): SettingsSnapshot? = runCatching {
         widgetPosition = WidgetPosition.fromCode(root.optInt("widgetPosition", WidgetPosition.TOP_ABOVE_CLOCK.code)),
         replaceClockWithWidget = root.optBoolean("replaceClockWithWidget", false),
         widgetFillScreen = root.optBoolean("widgetFillScreen", false),
-        gestures = gesturesMap
+        gestures = gesturesMap,
+        extras = SettingsExtras(
+            sheetGlass = root.boolOrNull("sheetGlass"),
+            monochromeMenus = root.boolOrNull("monochromeMenus"),
+            hideStatusBar = root.boolOrNull("hideStatusBar"),
+            showHomeAlphabetWave = root.boolOrNull("showHomeAlphabetWave"),
+            stackWidgets = root.boolOrNull("stackWidgets"),
+            rainAlert = root.boolOrNull("rainAlert"),
+            holidayHeadsUp = root.boolOrNull("holidayHeadsUp"),
+            stepGoal = root.intOrNull("stepGoal"),
+            stepGoalRing = root.boolOrNull("stepGoalRing"),
+            lockHiddenApps = root.boolOrNull("lockHiddenApps"),
+            chargeLimit = root.intOrNull("chargeLimit"),
+            chargeHeatWarning = root.boolOrNull("chargeHeatWarning"),
+            autoUpdateCheck = root.boolOrNull("autoUpdateCheck")
+        )
     )
 }.getOrNull()
